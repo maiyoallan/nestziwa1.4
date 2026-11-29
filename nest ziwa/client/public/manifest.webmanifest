@@ -1,0 +1,9 @@
+{
+  "name": "Nest Ziwa School Management System",
+  "short_name": "Nest Ziwa",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f6fa",
+  "theme_color": "#15803D",
+  "icons": []
+}

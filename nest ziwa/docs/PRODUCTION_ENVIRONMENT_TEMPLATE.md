@@ -1,0 +1,32 @@
+# Production Environment Template
+
+Never include real values in Git.
+
+```dotenv
+DATABASE_URL=
+DATABASE_URL_UNPOOLED=
+JWT_SECRET=
+PORT=5000
+CLIENT_ORIGIN=https://school.example
+NODE_ENV=production
+SMTP_URL=
+MAIL_FROM=
+PAYMENT_GATEWAY_DRIVER=
+PAYMENT_GATEWAY_WEBHOOK_SECRET=
+MPESA_CONSUMER_KEY=
+MPESA_CONSUMER_SECRET=
+MPESA_SHORTCODE=
+MPESA_PASSKEY=
+AIRTEL_CLIENT_ID=
+AIRTEL_CLIENT_SECRET=
+BANK_WEBHOOK_SECRET=
+AI_API_KEY=
+AI_API_BASE_URL=
+AI_MODEL=
+OLLAMA_URL=
+OLLAMA_MODEL=
+SEED_OWNER_EMAIL=
+SEED_OWNER_PASSWORD=
+```
+
+`SEED_OWNER_PASSWORD` must never be deployed or committed. Production startup rejects mock payment mode and weak or placeholder JWT secrets.

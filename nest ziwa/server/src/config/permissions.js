@@ -1,0 +1,29 @@
+export const PERMISSIONS = {
+  SYSTEM_OWNER: '*',
+  SYSTEM_ADMIN: ['users:*','settings:*','audit:*','records:*','finance:*','imports:*'],
+  HEADTEACHER: ['users:view','settings:view','audit:view','records:*','finance:view','finance:approve','imports:*'],
+  DEPUTY_HEADTEACHER: ['records:*','finance:view','finance:approve','imports:view','imports:forward'],
+  BURSAR: ['records:view','records:edit','finance:*','imports:*','audit:view'],
+  ADMISSIONS: ['records:students:*','records:guardians:*','records:documents:*','imports:view'],
+  TEACHER: ['records:attendance:*','records:examinations:*','records:timetable:view','imports:view'],
+  EXAM_OFFICER: ['records:examinations:*','records:reportcards:*','imports:view'],
+  HR_OFFICER: ['records:hr:*','records:staff-attendance:*','payroll:view','payroll:edit'],
+  STOREKEEPER: ['records:inventory:*','records:procurement:*'],
+  TRANSPORT_MANAGER: ['records:transport:*','finance:view'],
+  DRIVER: ['records:transport:view-assigned'],
+  PARENT: ['student-portal:*','parent-portal:*'],
+  STUDENT: ['student-portal:own'],
+  DIRECTOR: ['schools:*','finance:view','audit:view','reports:*','imports:view','imports:forward']
+};
+
+export function roleCan(role, permission) {
+  const granted = PERMISSIONS[role];
+  if (granted === '*') return true;
+  if (!Array.isArray(granted)) return false;
+  return granted.includes(permission) || granted.some(rule => {
+    if (rule === permission) return true;
+    if (!rule.endsWith(':*')) return false;
+    const prefix = rule.slice(0, -1);
+    return permission.startsWith(prefix);
+  });
+}

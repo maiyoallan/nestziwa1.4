@@ -1,0 +1,38 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build output
+dist/
+build/
+coverage/
+
+# Logs and temporary files
+*.log
+npm-debug.log*
+.tmp/
+temp/
+
+# Local databases and backups
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.bak
+backups/
+
+# Uploaded files and local storage
+uploads/
+storage/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
