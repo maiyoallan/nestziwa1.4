@@ -22,7 +22,7 @@ import ExcelImportWorkbench from './ExcelImportWorkbench.jsx';
 import {downloadDocx,downloadHtml,downloadXlsx,printHtml} from './exportUtils.js';
 import { enqueueOfflineMutation, pendingOfflineMutations, syncOfflineMutations } from './offlineQueue.js';
 
-const API = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const API = (import.meta.env.VITE_API_URL || 'https://nestziwa1-4.onrender.com/api').replace(/\/+$/, '');
 const NAV = [
  ['dashboard','Overview',LayoutDashboard],
  ['mychildren','My children & payments',Users],['payroll','Salary disbursements',Wallet],

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Printer, Mail, Save, FileText, RefreshCw, Bold, Italic, Underline, Palette } from 'lucide-react';
 import SearchableStudentSelect from './SearchableStudentSelect.jsx';
 
-const API=import.meta.env.VITE_API_URL||'http://localhost:5000/api';
+const API=import.meta.env.VITE_API_URL||'https://nestziwa1-4.onrender.com/api';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function classRank(target,allExams,studentClass){
  const data=target.data||{},admission=String(data['Student admission number']||'').trim().toUpperCase();

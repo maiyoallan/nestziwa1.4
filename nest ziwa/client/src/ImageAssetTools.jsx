@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Download, ImagePlus, PenTool, Upload } from 'lucide-react';
 import { cleanSignaturePixels } from './imageProcessing.js';
 
-const API = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const API = (import.meta.env.VITE_API_URL || 'https://nestziwa1-4.onrender.com/api').replace(/\/+$/, '');
 
 function readDataUrl(file) {
   return new Promise((resolve, reject) => {
