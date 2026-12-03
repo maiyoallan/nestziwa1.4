@@ -434,10 +434,12 @@ model PasswordResetToken {
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   tokenHash String   @unique
+  purpose   String   @default("PASSWORD_RESET")
   expiresAt DateTime
   usedAt    DateTime?
   createdAt DateTime @default(now())
   @@index([userId, expiresAt, usedAt])
+  @@index([purpose, expiresAt, usedAt])
 }
 
 model RolePermissionGrant {

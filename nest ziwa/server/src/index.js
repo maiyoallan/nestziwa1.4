@@ -5,6 +5,9 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { randomUUID } from 'node:crypto';
 import { prisma } from './db.js';
+import { getFrontendOriginAllowlist } from './services/frontendOrigins.js';
+import { schoolAssetKey } from './services/schoolAssets.js';
+import { createLoginRateLimit } from './middleware/loginRateLimit.js';
 import { authenticate, allowRoles } from './middleware/auth.js';
 import authRoutes from './routes/auth.js';
 import recordRoutes from './routes/records.js';
@@ -42,7 +45,7 @@ if (process.env.NODE_ENV === 'production') {
     throw new Error('Mock payment gateways are prohibited in production.');
   }
 }
-const configuredOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173').split(',').map(x => x.trim()).filter(Boolean);
+const configuredOrigins = getFrontendOriginAllowlist(process.env.CLIENT_ORIGIN || 'http://localhost:5173');
 function isLocalDevelopmentOrigin(origin) {
   if (process.env.NODE_ENV === 'production') return false;
   try {
@@ -60,7 +63,10 @@ app.use((req, res, next) => {
   if (req.path === '/api/imports' || req.path.startsWith('/api/imports/')) return next();
   return express.json({ limit: '6mb' })(req, res, next);
 });
-app.use('/api/auth/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false }));
+app.use('/api/auth/login', createLoginRateLimit());
+const accountTokenRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
+app.use(['/api/auth/activation/confirm','/api/auth/password-reset'], accountTokenRateLimit);
+const assistantRateLimit = rateLimit({ windowMs: 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false });
 app.get('/api/health', async (_req, res) => {
   try { await prisma.$queryRaw`SELECT 1`; res.json({ status: 'ok', service: 'Nest Ziwa API', database: 'connected' }); }
   catch (error) {
@@ -68,9 +74,16 @@ app.get('/api/health', async (_req, res) => {
     res.status(503).json({ status: 'error', database: 'unavailable' });
   }
 });
+async function findPublicBrandAsset(name) {
+  const schoolId = String(process.env.PUBLIC_SCHOOL_ID || '').trim();
+  if (!schoolId) return prisma.schoolAsset.findUnique({ where: { key: name } });
+  const school = await prisma.school.findFirst({ where: { id: schoolId, isActive: true }, select: { id: true } });
+  if (!school) throw Object.assign(new Error('The configured public school is unavailable.'), { status: 503, code: 'PUBLIC_SCHOOL_UNAVAILABLE' });
+  return prisma.schoolAsset.findUnique({ where: { key: schoolAssetKey(school.id, name) } });
+}
 app.get('/api/public/logo', async (_req, res) => {
   try {
-    const asset = await prisma.schoolAsset.findUnique({ where: { key: 'logo' } });
+    const asset = await findPublicBrandAsset('logo');
     if (!asset) {
       const fallback = path.resolve(process.cwd(), '../client/public/nest-ziwa-crest.png');
       if (!existsSync(fallback)) return res.status(404).end();
@@ -78,14 +91,20 @@ app.get('/api/public/logo', async (_req, res) => {
       return;
     }
     res.type(asset.mimeType).set('Cache-Control', 'public, max-age=60').send(Buffer.from(asset.data));
-  } catch { res.status(500).end(); }
+  } catch (error) {
+    console.error(JSON.stringify({ level: 'error', event: 'public_logo_failed', code: error?.code || null }));
+    res.status(error.status || 500).end();
+  }
 });
 app.get('/api/public/theme', async (_req, res) => {
   try {
-    const asset = await prisma.schoolAsset.findUnique({ where: { key: 'theme' } });
+    const asset = await findPublicBrandAsset('theme');
     if (!asset) return res.json({ green: '#15803D', sky: '#0284C7' });
     res.set('Cache-Control', 'no-store').json(JSON.parse(Buffer.from(asset.data).toString('utf8')));
-  } catch { res.status(500).json({ message: 'The school theme could not be loaded.' }); }
+  } catch (error) {
+    console.error(JSON.stringify({ level: 'error', event: 'public_theme_failed', code: error?.code || null }));
+    res.status(error.status || 500).json({ message: 'The school theme could not be loaded.' });
+  }
 });
 function wrapAsyncRoutes(router) {
   for (const layer of router.stack || []) {
@@ -119,7 +138,7 @@ app.use('/api/salaries', authenticate, salaryRunRoutes);
 app.use('/api/imports', authenticate, allowRoles('SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER','BURSAR'), express.json({ limit: '20mb' }), importRoutes);
 app.use('/api/notifications', authenticate, notificationRoutes);
 app.use('/api/director', authenticate, directorRoutes);
-app.use('/api/assistant', authenticate, assistantRoutes);
+app.use('/api/assistant', assistantRateLimit, authenticate, assistantRoutes);
 app.use('/api/users', authenticate, userRoutes);
 app.use((err, req, res, next) => {
   console.error(JSON.stringify({ level: 'error', event: 'request_failed', requestId: req.requestId || null, method: req.method, path: req.path, status: err.status || 500, code: err.code || null, message: err.message || 'Unknown error' }));

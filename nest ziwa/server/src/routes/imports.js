@@ -218,7 +218,7 @@ router.get('/:id', async (req, res) => {
 
 router.patch('/:id/rows/:rowId', isBursar, async (req, res) => {
   const parsed = z.object({
-    values: z.record(z.any()),
+    values: z.record(z.string(), z.any()),
     matchedStudentId: z.string().nullable().optional()
   }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Provide valid row values and an optional confirmed student.' });

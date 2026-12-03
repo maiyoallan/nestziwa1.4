@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Search, UserRound } from 'lucide-react';
 
-const API=import.meta.env.VITE_API_URL||'https://nestziwa1-4.onrender.com/api';
+const API = (import.meta.env.VITE_API_URL || 'https://nestziwa1-4.onrender.com/api').replace(/\/+$/, '');
 export default function SearchableStudentSelect({students,value,onChange,label='Search students',valueKey='id',balances={}}){
  const [query,setQuery]=useState(''),[open,setOpen]=useState(false),[photos,setPhotos]=useState({});
  const urls=useRef([]),token=localStorage.getItem('nz_token');

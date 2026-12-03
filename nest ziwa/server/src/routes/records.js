@@ -10,9 +10,10 @@ import { ensureSchoolAndChart, postBalancedEntry } from './accounting.js';
 import { createHash } from 'node:crypto';
 import { createStagedPayment, normalizeChannel } from '../services/paymentService.js';
 import { resolveUserSchoolId, moduleSchoolWhere } from '../utils/schoolScope.js';
+import { ACCOUNT_TOKEN_PURPOSE, createAccountToken, sendAccountLink } from '../services/accountLinks.js';
 const router = Router();
 const ADMIN_FOLLOWUP_ROLES = ['BURSAR','HEADTEACHER','SYSTEM_ADMIN','DIRECTOR'];
-const payloadSchema = z.object({ title: z.string().trim().min(1).max(180), data: z.record(z.any()) });
+const payloadSchema = z.object({ title: z.string().trim().min(1).max(180), data: z.record(z.string(), z.any()) });
 async function createFinancialReviewAlert(record,module,userId,{message,severity='WARNING',failed=false,errorCode=null}) {
   const title=failed?'Financial ledger posting failed':'Financial record needs accounting review';
   await prisma.$transaction(async tx=>{
@@ -64,32 +65,59 @@ router.post('/students/:recordId/student-account', async (req, res) => {
   if (!['SYSTEM_ADMIN','HEADTEACHER'].includes(req.user.role)) return res.status(403).json({ message: 'Only school administrators can create student logins.' });
   const parsed = z.object({ email: z.string().email().transform((value) => value.trim().toLowerCase()) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Enter a valid student email address.' });
-  const record = await prisma.moduleRecord.findFirst({ where: { id: req.params.recordId, module: 'students' } });
+  const schoolId = await resolveUserSchoolId(req.user);
+  const record = await prisma.moduleRecord.findFirst({ where: { id: req.params.recordId, module: 'students', schoolId, deletedAt: null } });
   if (!record) return res.status(404).json({ message: 'Student record not found.' });
   const email = parsed.data.email;
   const recordLink = await prisma.studentAccount.findUnique({ where: { recordId: record.id }, include: { user: true } });
   if (recordLink) {
-    if (recordLink.user.email === email) return res.json({ email, linked: true, temporaryPassword: null, mustChangePassword: recordLink.user.mustChangePassword });
+    if (recordLink.user.email === email) return res.json({ email, linked: true, mustChangePassword: recordLink.user.mustChangePassword });
     return res.status(409).json({ message: 'This student record is already linked to another login.' });
   }
-  const temporaryPassword = randomBytes(12).toString('base64url');
-  const passwordHash = await bcrypt.hash(temporaryPassword, 12);
+  const issued = createAccountToken(24 * 60 * 60 * 1000);
+  let activationUser = null;
   const result = await prisma.$transaction(async (tx) => {
     let account = await tx.user.findUnique({ where: { email } });
-    let issuedPassword = null;
     if (account && account.role !== 'STUDENT') return { conflict: 'That email belongs to a non-student account.' };
     if (!account) {
-      issuedPassword = temporaryPassword;
-      account = await tx.user.create({ data: { name: String(record.data?.['Full name'] || record.title).toUpperCase(), email, role: 'STUDENT', passwordHash, mustChangePassword: true } });
+      account = await tx.user.create({
+        data: {
+          name: String(record.data?.['Full name'] || record.title).toUpperCase(),
+          email,
+          role: 'STUDENT',
+          schoolId,
+          passwordHash: await bcrypt.hash(randomBytes(48).toString('base64url'), 12),
+          isActive: false,
+          mustChangePassword: true
+        }
+      });
+      activationUser = account;
     }
     const existingLink = await tx.studentAccount.findUnique({ where: { userId: account.id } });
     if (existingLink && existingLink.recordId !== record.id) return { conflict: 'This student login is already linked to another student.' };
     if (!existingLink) await tx.studentAccount.create({ data: { userId: account.id, recordId: record.id } });
-    if (!existingLink) await tx.auditLog.create({ data: { userId: req.user.id, action: 'LINK_STUDENT_ACCOUNT', entity: 'students', entityId: record.id } });
-    return { existingLink, issuedPassword, mustChangePassword: account.mustChangePassword };
+    await tx.auditLog.create({ data: { userId: req.user.id, action: 'LINK_STUDENT_ACCOUNT', entity: 'students', entityId: record.id } });
+    if (activationUser) {
+      await tx.passwordResetToken.create({
+        data: { userId: activationUser.id, purpose: ACCOUNT_TOKEN_PURPOSE.ACTIVATION, tokenHash: issued.tokenHash, expiresAt: issued.expiresAt }
+      });
+    }
+    return { existingLink, mustChangePassword: account.mustChangePassword, user: account };
   });
   if (result.conflict) return res.status(409).json({ message: result.conflict });
-  res.status(result.existingLink ? 200 : 201).json({ email, linked: true, temporaryPassword: result.issuedPassword, mustChangePassword: Boolean(result.issuedPassword) || result.mustChangePassword });
+  if (activationUser) {
+    try {
+      await sendAccountLink({ to: activationUser.email, name: activationUser.name, token: issued.token, purpose: ACCOUNT_TOKEN_PURPOSE.ACTIVATION, expiresAt: issued.expiresAt });
+      await prisma.auditLog.create({ data: { userId: req.user.id, action: 'ACCOUNT_ACTIVATION_EMAIL_ACCEPTED', entity: 'User', entityId: activationUser.id } });
+    } catch (error) {
+      await prisma.$transaction([
+        prisma.passwordResetToken.updateMany({ where: { userId: activationUser.id, purpose: ACCOUNT_TOKEN_PURPOSE.ACTIVATION, tokenHash: issued.tokenHash, usedAt: null }, data: { usedAt: new Date() } }),
+        prisma.auditLog.create({ data: { userId: req.user.id, action: 'ACCOUNT_ACTIVATION_EMAIL_FAILED', entity: 'User', entityId: activationUser.id, details: { code: error.code || 'SMTP_DELIVERY_FAILED' } } })
+      ]);
+      return res.status(503).json({ message: 'Student account created inactive, but the activation email was not accepted. Configure email delivery and resend the activation link.' });
+    }
+  }
+  res.status(result.existingLink ? 200 : 201).json({ email, linked: true, mustChangePassword: result.mustChangePassword, ...(activationUser ? { activationEmail: 'accepted' } : {}) });
 });
 
 router.post('/students/:recordId/photo', async (req, res) => {
@@ -126,7 +154,7 @@ router.get('/students/:recordId/photo', async (req, res) => {
   res.type(record.photo.mimeType).set('Cache-Control', 'private, no-store').send(Buffer.from(record.photo.data));
 });
 
-const bulkImportSchema = z.object({ records: z.array(z.object({ title: z.string().trim().max(180).optional(), data: z.record(z.any()) })).min(1).max(500) });
+const bulkImportSchema = z.object({ records: z.array(z.object({ title: z.string().trim().max(180).optional(), data: z.record(z.string(), z.any()) })).min(1).max(500) });
 router.post('/students/import', async (req, res) => {
   const config = modules.students;
   if (!config.roles.includes(req.user.role)) return res.status(403).json({ message: 'Access denied.' });
@@ -336,7 +364,7 @@ router.put('/drafts/:module', async (req, res) => {
   const parsed = z.object({
     recordId: z.string().nullable().optional(),
     title: z.string().max(180).nullable().optional(),
-    data: z.record(z.any()),
+    data: z.record(z.string(), z.any()),
     status: z.enum(['DRAFT','SAVED','SAVE_FAILED','PENDING_SYNC','SUBMITTED']).default('DRAFT')
   }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'A valid record draft is required.' });

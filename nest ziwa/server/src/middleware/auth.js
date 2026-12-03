@@ -12,6 +12,10 @@ export async function authenticate(req, res, next) {
     if (!session || session.userId !== user.id || session.revokedAt || session.expiresAt <= new Date()) {
       return res.status(401).json({ message: 'Session expired or revoked.' });
     }
+    const requestPath = req.originalUrl.split('?')[0];
+    if (user.mustChangePassword && !['/api/auth/change-password','/api/auth/logout'].includes(requestPath)) {
+      return res.status(403).json({ message: 'Change your password before accessing protected modules.', mustChangePassword: true });
+    }
     req.user = { id: user.id, name: user.name, email: user.email, role: user.role, schoolId: user.schoolId, mustChangePassword: user.mustChangePassword, jti: payload.jti };
     next();
   } catch {

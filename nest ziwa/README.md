@@ -12,7 +12,7 @@ A fresh full-stack foundation for Nest Ziwa Schools (Primary + Secondary), motto
 - Starter modules for admissions, students, academics, attendance, finance, HR, inventory, transport, communication and reports.
 - Student intake supports the school class list, uppercase names, admission number suggestions, DOB picker, bulk Excel import and a workbook template with example and instructions.
 - Student profiles support photos, linked student logins, access-limited student portals, exam result summaries and printable reports. The application stores these records in the configured PostgreSQL database.
-- Settings provide database-backed logo/signature assets and staff account tools. Newsletter Studio supports editable layouts, saved drafts, download/print and email delivery when SMTP is configured.
+- Settings provide school-scoped logo, theme, stamp, and WhatsApp assets, per-user signatures, and staff account tools. Uploaded images are decoded and re-encoded as WebP. Newsletter Studio supports editable layouts, saved drafts, download/print and email delivery when SMTP is configured.
 - Exam records can be assigned to a class and teacher with a ranking method; class mark lists can be downloaded as Excel workbooks.
 - Student photos can be uploaded in bulk when image filenames match the learner's admission number (or full name); images are resized and stored with the student record.
 - The school theme starts with green and sky blue; administrators can adjust both colors in System Settings. Report Card Studio builds editable cards from examination results, saves designs in PostgreSQL, and supports print/PDF, HTML download, and email when SMTP is configured.
@@ -24,7 +24,7 @@ This is a runnable development foundation, not a claim that every school workflo
 - **Accounting:** Double-entry journals power the trial balance, balance sheet, income and expenditure summary, main and petty cashbooks, bank reconciliation, and budget variance view. New fee invoices post to receivables, payments post to cash/bank, and expenses post after they are marked paid. Existing fee, payment, and expense records can be posted once from Accounting. Posted transactions are corrected with reversals; locked periods reject new entries.
 - **Bank reconciliation:** Import CSV/Excel files or configure a signed webhook. References can match an admission number. Duplicate, unmatched, and likely overpayment rows stay in review and notify the Bursar. A reviewed matched receipt posted to receivables is also recorded as a learner payment. Webhook rows are never posted automatically.
 - **Exports and records:** Filtered student and fee lists and accounting reports can be downloaded as Excel, Word, or HTML, or printed/saved as PDF. The reusable searchable student selector shows names, admission numbers, class and available photos. Student IDs can be previewed and printed individually or in batches.
-- **School artwork:** Settings stores the shared logo, transparent signature, and transparent stamp in PostgreSQL. Signature/stamp cleanup runs in the browser and can be adjusted by uploading a clearer scan if the threshold removes too much handwriting.
+- **School artwork:** Settings stores each school's logo and transparent stamp, plus each user's signature, in PostgreSQL. Uploaded images are decoded, size-limited, and re-encoded as WebP; signature/stamp cleanup runs in the browser and can be adjusted by uploading a clearer scan if the threshold removes too much handwriting.
 - **Assistant and documents:** The staff assistant is read-only and uses role-scoped data. It falls back to guided help and a notes-based document draft if a local Ollama model is unavailable. Newsletter Studio remains usable without SMTP; sending requires an authorized mail configuration.
 - **Director tools:** Director role access includes school registry/linking, consolidated ledgers for schools in this database, and the director-only audit view. Remote school synchronization needs a separate authenticated API connection and is not implied by registry linking.
 - **Alerts:** Role-targeted notifications surface bank conflicts and finance items requiring attention.
@@ -61,7 +61,7 @@ npm run seed
 npm run dev
 ```
 
-The API runs at `http://localhost:5000`.
+The API runs at 'https://nestziwa1-4.onrender.com/api').replace(/\/+$/, '');
 
 Default seed admin:
 - Email: `admin@nestziwa.ac.ke`
@@ -82,13 +82,15 @@ npm run dev
 
 Open `http://localhost:5173` (or the alternate port Vite prints if 5173 is already in use).
 
-Set `VITE_API_URL` in `client/.env` if the API is hosted at a different URL. Set `CLIENT_ORIGIN` in `server/.env` to the exact browser origin; separate multiple origins with commas. Development permits local Vite ports, while production uses only the configured allowlist.
+Set `VITE_API_URL` in `client/.env` if the API is hosted at a different URL. Set `CLIENT_ORIGIN` in `server/.env` to the exact browser origin; separate multiple origins with commas. Development permits local Vite ports, while production uses only the configured allowlist. Set `PUBLIC_SCHOOL_ID` to the school whose logo and theme should appear on the public website; when unset, public branding retains the legacy global asset lookup.
+
+Authentication and account-link rate limits use in-memory stores per API process. Multi-instance production deployments must configure a shared rate-limit store (such as Redis) or enforce equivalent limits at a trusted edge; otherwise each instance has an independent quota.
 
 ### Local data and email
 
 The checked-out development instance uses PostgreSQL on port `5433` and stores its database files in `server/.data/`. This local data directory is ignored by Git. For another machine, use Docker Compose or a PostgreSQL server and set `DATABASE_URL` to that server.
 
-Newsletter email requires `SMTP_URL` and `MAIL_FROM` in `server/.env`. Configure these with the school's approved mail provider before sending; drafts can be created and downloaded without SMTP. Student Excel import uses SheetJS in the browser and accepts the template's `Students` worksheet.
+Newsletter, account activation, and password-reset email require `SMTP_URL` and `MAIL_FROM` in `server/.env`. Account links are one-time, expire, and are stored as token hashes; SMTP verification and recipient acceptance are checked for each send, but this does not prove delivery to an inbox. Do not treat configured values alone as proof that email works. Student Excel import uses SheetJS in the browser and accepts the template's `Students` worksheet.
 
 ### Neon PostgreSQL
 
@@ -140,7 +142,7 @@ The Finance module now supports staged student payments through M-Pesa Paybill, 
 
 In-kind items are limited to maize, beans, millet, and ream paper. Quantity units are kg or sack for grains and ream or box for paper. Staff may set a per-unit valuation when recording an expected contribution or delivery. Valuation is optional; without it, quantities still appear in stock and student/class balances but do not create a monetary fee credit. Item balances can be downloaded to Excel. These fields live in Finance and student/class fee views, not Learning.
 
-Receipts can be printed on A4 or 58 mm / 80 mm thermal paper. They include the school logo, current fee and transport balances, verified payment history, and in-kind balances. System Settings stores the official WhatsApp number and class invite links; Finance can export linked guardian contacts and open WhatsApp share links. Staff still attach the saved receipt manually. Provider callbacks (including Daraja) and automated WhatsApp document/group messaging are not configured by this feature; verify payment against the bank/mobile statement before posting.
+Receipts can be printed on A4 or 58 mm / 80 mm thermal paper. They include the school logo, current fee and transport balances, verified payment history, and in-kind balances. System Settings stores each school's official WhatsApp number and class invite links; Finance can export linked guardian contacts and open WhatsApp share links. Staff still attach the saved receipt manually. Provider callbacks (including Daraja) and automated WhatsApp document/group messaging are not configured by this feature; verify payment against the bank/mobile statement before posting.
 
 ### Payment prompts, parent hub, transport, and salary runs
 
@@ -198,7 +200,7 @@ For ordinary help and document drafts, the server can use a configured OpenAI-co
 
 ### Environment file reference
 
-Copy `server/.env.example` to `server/.env` and replace placeholders before starting the API. Core production values are `DATABASE_URL`, `JWT_SECRET` (at least 32 unpredictable characters), `PORT`, `NODE_ENV=production`, and `CLIENT_ORIGIN`. Configure `SMTP_URL` and `MAIL_FROM` only if authorized staff should send newsletters/report cards. Assistant values, bank webhooks, and payment/salary sandbox settings are optional. Provider credential placeholders do not activate real payment integrations; the included payment driver is a simulation unless a real provider adapter is separately implemented and verified.
+Copy `server/.env.example` to `server/.env` and replace placeholders before starting the API. Core production values are `DATABASE_URL`, `JWT_SECRET` (at least 32 unpredictable characters), `PORT`, `NODE_ENV=production`, and `CLIENT_ORIGIN`. Configure `PUBLIC_SCHOOL_ID` to bind public branding to a school. Configure `SMTP_URL` and `MAIL_FROM` only if authorized staff should send newsletters/report cards. Assistant values, bank webhooks, and payment/salary sandbox settings are optional. Provider credential placeholders do not activate real payment integrations; the included payment driver is a simulation unless a real provider adapter is separately implemented and verified.
 
 Never commit `.env` files, real student records, provider secrets, signing keys, or database backups. In production, terminate HTTPS at the approved reverse proxy/platform, restrict database network access, configure encrypted backups, and rotate seed credentials and secrets before opening the system to users.
 

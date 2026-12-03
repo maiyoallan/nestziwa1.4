@@ -2,7 +2,7 @@ import React,{useEffect,useMemo,useState} from 'react';
 import {Apple,Bus,CheckCircle2,Clock3,CreditCard,MessageCircle,RefreshCw,ShieldCheck,UserRound} from 'lucide-react';
 import SearchableStudentSelect from './SearchableStudentSelect.jsx';
 
-const API=import.meta.env.VITE_API_URL||'https://nestziwa1-4.onrender.com/api';
+const API = (import.meta.env.VITE_API_URL || 'https://nestziwa1-4.onrender.com/api').replace(/\/+$/, '');
 const ITEMS=[['MAIZE','Maize'],['BEANS','Beans'],['MILLET','Millet'],['REAM_PAPER','Ream paper']];
 const units={MAIZE:['KG','SACK'],BEANS:['KG','SACK'],MILLET:['KG','SACK'],REAM_PAPER:['REAM','BOX']};
 const randomKey=()=>globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`;

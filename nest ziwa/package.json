@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "npm --prefix client run build",
-    "test:all": "node --test server/tests/all.test.js server/tests/importNameMatching.test.js server/tests/permissions.test.js",
+    "test:all": "node --test server/tests/all.test.js server/tests/importNameMatching.test.js server/tests/permissions.test.js server/tests/securityRemediation.test.js",
     "test:neon": "node server/scripts/testNeon.js",
     "test:neon:connection": "node server/scripts/checkNeonConnection.js",
     "build:check": "npm --prefix client run build && npm --prefix server run check",

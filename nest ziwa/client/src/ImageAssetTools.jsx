@@ -42,7 +42,7 @@ async function extractSignature(file) {
   crop.width = cropRight - cropLeft; crop.height = cropBottom - cropTop;
   crop.getContext('2d').drawImage(canvas, cropLeft, cropTop, crop.width, crop.height, 0, 0, crop.width, crop.height);
   const dataUrl = crop.toDataURL('image/png');
-  return { dataUrl, dataBase64: dataUrl.split(',')[1] };
+  return { dataBase64: dataUrl.split(',')[1] };
 }
 
 export default function ImageAssetTools({ request, token, logoSrc, onLogoChange }) {
@@ -70,7 +70,7 @@ export default function ImageAssetTools({ request, token, logoSrc, onLogoChange 
     try {
       const dataUrl = await readDataUrl(file);
       const result = await request('/assets/logo', { method: 'PUT', body: JSON.stringify({ fileName: file.name, mimeType: file.type, dataBase64: dataUrl.split(',')[1] }) });
-      onLogoChange(`${API.replace(/\/api$/, '')}${result.logoUrl}`);
+      onLogoChange(result.logoVersion);
     } catch (e) { setError(e.message); }
     finally { setBusy(''); event.target.value = ''; }
   }
@@ -82,14 +82,14 @@ export default function ImageAssetTools({ request, token, logoSrc, onLogoChange 
     try {
       const processed = await extractSignature(file);
       await request('/assets/signature', { method: 'PUT', body: JSON.stringify({ fileName: 'signature.png', mimeType: 'image/png', dataBase64: processed.dataBase64 }) });
-      setSignatureSrc(processed.dataUrl);
+      setSignatureSrc(await readDataUrl(await request('/assets/signature', { responseType: 'blob' })));
     } catch (e) { setError(e.message); }
     finally { setBusy(''); event.target.value = ''; }
   }
 
   async function uploadStamp(event) {
     const file=event.target.files?.[0];if(!file)return;setBusy('stamp');setError('');
-    try{const processed=await extractSignature(file);await request('/assets/stamp',{method:'PUT',body:JSON.stringify({fileName:'school-stamp.png',mimeType:'image/png',dataBase64:processed.dataBase64})});setStampSrc(processed.dataUrl);}
+    try{const processed=await extractSignature(file);await request('/assets/stamp',{method:'PUT',body:JSON.stringify({fileName:'school-stamp.png',mimeType:'image/png',dataBase64:processed.dataBase64})});setStampSrc(await readDataUrl(await request('/assets/stamp',{responseType:'blob'})));}
     catch(e){setError(e.message);}finally{setBusy('');event.target.value='';}
   }
 
@@ -102,9 +102,9 @@ export default function ImageAssetTools({ request, token, logoSrc, onLogoChange 
     <div className="section-title"><div><h2>School artwork</h2><p>Store the approved logo and a cleaned signature in the school database.</p></div></div>
     {error&&<div className="alert">{error}</div>}
     <div className="asset-tool-grid">
-      <article className="asset-tool-card"><div className="asset-preview logo-preview"><img src={logoSrc} alt="Current Nest Ziwa logo"/></div><div><b>School logo</b><p>PNG, JPG, or WebP. A replacement is shared across the website.</p><div className="asset-actions"><label className="secondary-btn"><ImagePlus size={16}/>{busy==='logo'?'Saving...':'Upload logo'}<input className="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadLogo}/></label><button className="secondary-btn" onClick={()=>downloadImage(logoSrc,'Nest-Ziwa-School-Logo.png')}><Download size={16}/> Download logo</button></div></div></article>
-      <article className="asset-tool-card"><div className="asset-preview signature-preview">{signatureSrc?<img src={signatureSrc} alt="Cleaned handwritten signature"/>:<PenTool size={32}/>}</div><div><b>Signature background remover</b><p>Upload a photo or scan. The tool removes the light background, crops the handwriting, and saves a transparent PNG to your account.</p><div className="asset-actions"><label className="secondary-btn"><Upload size={16}/>{busy==='signature'?'Cleaning...':'Upload signature'}<input className="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadSignature}/></label>{signatureSrc&&<button className="secondary-btn" onClick={()=>downloadImage(signatureSrc,'cleaned-signature.png')}><Download size={16}/> Download PNG</button>}</div></div></article>
-      <article className="asset-tool-card"><div className="asset-preview signature-preview">{stampSrc?<img src={stampSrc} alt="Cleaned school stamp"/>:<PenTool size={32}/>}</div><div><b>Official stamp background remover</b><p>Upload a stamp scan to remove a light background and store a transparent copy for student identity cards.</p><div className="asset-actions"><label className="secondary-btn"><Upload size={16}/>{busy==='stamp'?'Cleaning...':'Upload school stamp'}<input className="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadStamp}/></label>{stampSrc&&<button className="secondary-btn" onClick={()=>downloadImage(stampSrc,'cleaned-school-stamp.png')}><Download size={16}/> Download PNG</button>}</div></div></article>
+      <article className="asset-tool-card"><div className="asset-preview logo-preview"><img src={logoSrc} alt="Current school logo"/></div><div><b>School logo</b><p>PNG, JPG, or WebP. The image is validated and optimized for this school.</p><div className="asset-actions"><label className="secondary-btn"><ImagePlus size={16}/>{busy==='logo'?'Saving...':'Upload logo'}<input className="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadLogo}/></label><button className="secondary-btn" onClick={()=>downloadImage(logoSrc,'school-logo.webp')}><Download size={16}/> Download logo</button></div></div></article>
+      <article className="asset-tool-card"><div className="asset-preview signature-preview">{signatureSrc?<img src={signatureSrc} alt="Cleaned handwritten signature"/>:<PenTool size={32}/>}</div><div><b>Signature background remover</b><p>Upload a photo or scan. The tool removes the light background, crops the handwriting, and saves a transparent WebP to your account.</p><div className="asset-actions"><label className="secondary-btn"><Upload size={16}/>{busy==='signature'?'Cleaning...':'Upload signature'}<input className="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadSignature}/></label>{signatureSrc&&<button className="secondary-btn" onClick={()=>downloadImage(signatureSrc,'cleaned-signature.webp')}><Download size={16}/> Download WebP</button>}</div></div></article>
+      <article className="asset-tool-card"><div className="asset-preview signature-preview">{stampSrc?<img src={stampSrc} alt="Cleaned school stamp"/>:<PenTool size={32}/>}</div><div><b>Official stamp background remover</b><p>Upload a stamp scan to remove a light background and store a validated, transparent WebP copy for this school.</p><div className="asset-actions"><label className="secondary-btn"><Upload size={16}/>{busy==='stamp'?'Cleaning...':'Upload school stamp'}<input className="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadStamp}/></label>{stampSrc&&<button className="secondary-btn" onClick={()=>downloadImage(stampSrc,'school-stamp.webp')}><Download size={16}/> Download WebP</button>}</div></div></article>
     </div>
   </section>;
 }

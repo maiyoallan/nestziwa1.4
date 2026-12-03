@@ -1,50 +1,32 @@
 # Final Testing Report
 
-## Executed
+**Last checked:** 2026-12-03
+**Status:** NOT READY for staging or production. Controlled testing should remain isolated until the database-backed suite runs and the reported password-reset replay failure is resolved.
 
-- Backend syntax and Prisma schema validation: PASS.
-- Prisma 6.19.3 client generation: PASS.
-- Frontend production build: PASS.
-- 9 focused name-matching and permission tests: PASS.
-- `git diff --check`: PASS.
-- Full isolated integration suite: PASS, 20 tests.
-- Live seed login and MFA setup/verification: PASS.
-- Live browser login and System Settings navigation: PASS.
-- Live protected-endpoint unauthorized checks: PASS (HTTP 401).
-- Live Docker PostgreSQL restart and reconnection: PASS.
-- Full isolated integration/regression suite: PASS, 20 tests.
-- Live PostgreSQL migration deployment: PASS, no pending migrations.
-- Live API health: PASS, database connected.
-- Live seed login: PASS.
-- Browser login: PASS.
-- Browser System Settings navigation: PASS.
-- Browser MFA/settings, image tools and staff-login sections: PASS.
-- Unauthenticated protected API checks: PASS, `/api/users` and `/api/imports` returned HTTP 401.
-- Backup creation: PASS via project script and Docker fallback.
-- Backup restore: PASS into `nest_ziwa_restore_test`/`nestziwa_dev_restore_test`.
-- Restored database API connectivity: PASS.
-- Restored database persistence after API restart: PASS.
-- Backup TOC integrity: PASS, 332 entries listed by `pg_restore --list`.
+## Current verification
 
-## Blocked
+- `npm run build:check`: **PASS**
+  - Frontend Vite production build completed.
+  - Backend syntax check passed for 45 JavaScript files.
+  - Prisma schema validation passed.
+- `git diff --check`: **PASS**; Git reported line-ending conversion warnings only.
+- `npm run test:all`: **BLOCKED**
+  - 17 tests passed.
+  - The integration test failed in its setup hook because `TEST_DATABASE_URL` was not configured and `server/.env` was absent.
+  - The database-backed account-provisioning test did not execute.
+- Focused account-provisioning integration test: **BLOCKED** by the same missing local test database configuration.
 
-- Full API/database integration suite: PostgreSQL 5433 unavailable.
-- Migration deployment to disposable schema: blocked.
-- Authentication/MFA DB tests: blocked.
-- School cross-access tests: blocked.
-- Backup restoration test: blocked.
-- Full browser/E2E suite: NOT TESTED; a live Playwright smoke test passed for login and System Settings, but a complete browser workflow suite is not yet automated.
-- Live development database health/login: the API server started, frontend returned HTTP 200, but Prisma could not reach the PostgreSQL server at 127.0.0.1:5433 after the isolated suite; Docker Desktop was unavailable.
+## Unresolved reported failure
 
-## Commands
+The user reports that a full integration run against isolated `nestziwa_test` produced 27 passes and 2 failures, one being password-reset-token replay returning HTTP 404 instead of the expected HTTP 400.
 
-```powershell
-cd nest-ziwa-school-management
-npm --prefix server run check
-npm --prefix server run prisma:generate
-npm --prefix client run build
-node --test server/tests/importNameMatching.test.js server/tests/permissions.test.js
-npm run test:all
-```
+The current source trace confirms that the auth router is mounted at `/api/auth` and that `completeAccountToken()` returns 400 for used or invalid tokens. The test helper currently discards non-JSON response bodies, so the exact runtime 404 source has not been identified. Obtain the actual replay response body, content type, request URL, and relevant API log before changing the handler or test expectation.
 
-The database suite must not be run against real school data.
+## Scope not verified in this run
+
+- Database-backed multi-role and school-isolation workflows.
+- Full browser or real-time workflows.
+- Live email, payment, SMS/WhatsApp, or AI provider delivery.
+- Staging or production deployment readiness.
+
+No database was connected, migrations were not applied, and no data, deployment, commit, or push was changed as part of this verification.

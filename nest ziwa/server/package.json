@@ -13,7 +13,7 @@
     "seed": "node prisma/seed.js"
   },
   "dependencies": {
-    "@prisma/client": "^6.7.0",
+    "@prisma/client": "6.12.0",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
@@ -23,15 +23,16 @@
     "jsonwebtoken": "^9.0.2",
     "nodemailer": "^10.6.1",
     "sanitize-html": "^2.18.2",
-    "zod": "^3.24.2"
+    "sharp": "^0.35.6",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "nodemon": "^3.1.9",
-    "prisma": "^6.7.0"
+    "prisma": "6.12.0"
   },
   "allowScripts": {
-    "@prisma/client@6.19.3": true,
-    "prisma@6.19.3": true,
-    "@prisma/engines@6.19.3": true
+    "@prisma/client@6.12.0": true,
+    "prisma@6.12.0": true,
+    "@prisma/engines@6.12.0": true
   }
 }

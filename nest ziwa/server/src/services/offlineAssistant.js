@@ -1,18 +1,25 @@
 import { IN_KIND_ITEMS } from './paymentService.js';
 
-const FINANCE_ROLES = new Set(['SYSTEM_ADMIN','HEADTEACHER','BURSAR','DIRECTOR']);
-const EXAM_ROLES = new Set(['SYSTEM_ADMIN','HEADTEACHER','EXAM_OFFICER','TEACHER','DIRECTOR']);
+const FINANCE_ROLES = new Set(['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','BURSAR','DIRECTOR']);
+const EXAM_ROLES = new Set(['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','EXAM_OFFICER','TEACHER','DIRECTOR']);
 const admissionOf = row => String(row?.data?.['Admission number'] || '').trim().toUpperCase();
 const guardianAdmissions = row => String(row?.data?.['Student admission number'] || row?.data?.['Admission number'] || '').split(/[,;\s]+/).map(value => value.trim().toUpperCase()).filter(Boolean);
-async function linkedAdmissions(prisma, user) {
+async function permittedSchoolIds(prisma, user) {
+  if (user.role === 'DIRECTOR') {
+    const links = await prisma.schoolLink.findMany({ where: { directorId: user.id }, select: { schoolId: true } });
+    return [...new Set(links.map(link => link.schoolId).filter(Boolean))];
+  }
+  return user.schoolId ? [user.schoolId] : [];
+}
+async function linkedAdmissions(prisma, user, schoolIds) {
   if (user.role === 'STUDENT') {
-    const link = await prisma.studentAccount.findUnique({ where: { userId: user.id }, include: { record: { select: { data: true } } } });
-    return new Set(link ? [admissionOf(link.record)] : []);
+    const link = await prisma.studentAccount.findUnique({ where: { userId: user.id }, include: { record: { select: { data: true, schoolId: true } } } });
+    return new Set(link && schoolIds.includes(link.record.schoolId) ? [admissionOf(link.record)] : []);
   }
   if (user.role !== 'PARENT') return null;
   const email = String(user.email || '').trim().toLowerCase();
-  if (!email) return new Set();
-  const guardians = await prisma.moduleRecord.findMany({ where: { module: 'guardians' }, select: { data: true } });
+  if (!email || !schoolIds.length) return new Set();
+  const guardians = await prisma.moduleRecord.findMany({ where: { module: 'guardians', schoolId: { in: schoolIds } }, select: { data: true } });
   const own = guardians.filter(row => String(row.data?.Email || '').trim().toLowerCase() === email);
   return new Set(own.flatMap(guardianAdmissions));
 }
@@ -71,15 +78,16 @@ export async function answerPermittedDataQuestion(prisma, user, message) {
   const text = message.toLowerCase();
   const isFinance = FINANCE_ROLES.has(user.role);
   const isStudentFamily = ['PARENT','STUDENT'].includes(user.role);
+  const schoolIds = await permittedSchoolIds(prisma, user);
+  if (!schoolIds.length) return 'No school records are available for this account. Contact an administrator to verify your school assignment.';
+  const schoolScope = { schoolId: { in: schoolIds } };
 
   if (/unverified|unbalanced|bank payment|bank statement|reconcil|collision|pending payment/.test(text)) {
     if (!isFinance) return 'Bank reconciliation and unverified payment details are limited to Finance and school administrators.';
-    const schools = user.role === 'DIRECTOR' ? await prisma.schoolLink.findMany({ where: { directorId: user.id }, select: { schoolId: true } }) : await prisma.school.findMany({ where: { code: 'NEST-ZIWA' }, select: { id: true } });
-    const ids = schools.map(row => row.schoolId || row.id);
-    if (!ids.length) return 'No linked school ledger is available for this account.';
+    if (!schoolIds.length) return 'No linked school ledger is available for this account.';
     const [bank, staged] = await Promise.all([
-      prisma.bankTransaction.findMany({ where: { schoolId: { in: ids }, status: { not: 'POSTED' } }, orderBy: { createdAt: 'desc' }, take: 25 }),
-      prisma.paymentTransaction.findMany({ where: { schoolId: { in: ids }, status: { in: ['PENDING_VERIFICATION','CONCERN','UNBALANCED'] } }, orderBy: { createdAt: 'desc' }, take: 25 })
+      prisma.bankTransaction.findMany({ where: { ...schoolScope, status: { not: 'POSTED' } }, orderBy: { createdAt: 'desc' }, take: 25 }),
+      prisma.paymentTransaction.findMany({ where: { ...schoolScope, status: { in: ['PENDING_VERIFICATION','CONCERN','UNBALANCED'] } }, orderBy: { createdAt: 'desc' }, take: 25 })
     ]);
     const summary = [...bank.map(row => `Bank ${row.reference}: KES ${Number(row.amount).toFixed(2)} (${row.status}${row.conflictReason ? ` — ${row.conflictReason}` : ''})`), ...staged.map(row => `${row.admissionNumber} ${row.channel}: ${row.transactionCode || 'missing reference'}, KES ${Number(row.amount).toFixed(2)} (${row.status})`)];
     return summary.length ? `Open reconciliation items (${summary.length} shown): ${summary.slice(0,12).join('; ')}.` : 'There are no unposted bank rows or staged student payments in the linked school ledger.';
@@ -87,10 +95,10 @@ export async function answerPermittedDataQuestion(prisma, user, message) {
 
   if (/fail|failing|below|struggl|need attention|academic concern/.test(text)) {
     if (!EXAM_ROLES.has(user.role) && !isStudentFamily) return 'Exam results and academic attention summaries are available to authorized teaching staff and linked parent/student accounts.';
-    let students = await prisma.moduleRecord.findMany({ where: { module: 'students' }, select: { id: true, title: true, data: true }, take: 3000 });
-    const linked = await linkedAdmissions(prisma, user);
+    let students = await prisma.moduleRecord.findMany({ where: { module: 'students', ...schoolScope }, select: { id: true, title: true, data: true }, take: 3000 });
+    const linked = await linkedAdmissions(prisma, user, schoolIds);
     if (linked) students = students.filter(row => linked.has(admissionOf(row)));
-    let results = await prisma.moduleRecord.findMany({ where: { module: 'examinations' }, select: { title: true, data: true }, orderBy: { updatedAt: 'desc' }, take: 1500 });
+    let results = await prisma.moduleRecord.findMany({ where: { module: 'examinations', ...schoolScope }, select: { title: true, data: true }, orderBy: { updatedAt: 'desc' }, take: 1500 });
     if (user.role === 'TEACHER') results = results.filter(row => String(row.data?.['Assigned teacher'] || '').trim().toLowerCase() === String(user.name || '').trim().toLowerCase());
     const index = new Map(students.map(row => [admissionOf(row), row]));
     const concerns = results.map(row => {
@@ -107,8 +115,8 @@ export async function answerPermittedDataQuestion(prisma, user, message) {
 
   if (/balance|fees|maize|beans|millet|ream paper|foodstuff|foodstuff/.test(text)) {
     if (!isFinance && !isStudentFamily) return 'Student fee and in-kind balances are restricted to Finance and the linked parent or student account.';
-    let students = await prisma.moduleRecord.findMany({ where: { module: 'students' }, select: { id: true, title: true, data: true }, take: 3000 });
-    const linked = await linkedAdmissions(prisma, user);
+    let students = await prisma.moduleRecord.findMany({ where: { module: 'students', ...schoolScope }, select: { id: true, title: true, data: true }, take: 3000 });
+    const linked = await linkedAdmissions(prisma, user, schoolIds);
     if (linked) students = students.filter(row => linked.has(admissionOf(row)));
     const matched = findMentionedStudent(students, text);
     if (isStudentFamily && /\b(students|everyone|all|class)\b/.test(text)) return 'Family and student accounts can only request records for their own linked child. Ask the school office to review class-wide balances.';
@@ -116,26 +124,22 @@ export async function answerPermittedDataQuestion(prisma, user, message) {
     if (isStudentFamily && !matched && selected.length > 1) return `I found ${selected.length} linked child records. Include a child's name or admission number to get a specific balance.`;
     const admissions = selected.map(admissionOf).filter(Boolean);
     if (!admissions.length) return 'I could not find a student you are permitted to view matching that name or admission number.';
-    const records = await prisma.moduleRecord.findMany({ where: { module: { in: ['fees','payments'] } }, select: { module: true, title: true, data: true }, take: 5000 });
-    let assignments = [];
-    const school = await prisma.school.findUnique({ where: { code: 'NEST-ZIWA' }, select: { id: true } });
-    if (school) assignments = await prisma.transportAssignment.findMany({ where: { schoolId: school.id, status: 'ACTIVE', studentRecordId: { in: selected.map(row => row.id) } }, select: { feeAmount: true, studentRecord: { select: { data: true } } } });
+    const records = await prisma.moduleRecord.findMany({ where: { module: { in: ['fees','payments'] }, ...schoolScope }, select: { module: true, title: true, data: true }, take: 5000 });
+    const assignments = await prisma.transportAssignment.findMany({ where: { ...schoolScope, status: 'ACTIVE', studentRecordId: { in: selected.map(row => row.id) } }, select: { feeAmount: true, studentRecord: { select: { data: true } } } });
     const balances = balancesFor(selected, records, assignments);
-    const pledges = await prisma.inKindPledge.findMany({ where: { admissionNumber: { in: admissions }, status: { not: 'CANCELLED' } }, select: { admissionNumber: true, item: true, quantity: true, unit: true } });
-    const movements = await prisma.inKindMovement.findMany({ where: { admissionNumber: { in: admissions } }, select: { admissionNumber: true, item: true, quantity: true, unit: true } });
+    const pledges = await prisma.inKindPledge.findMany({ where: { ...schoolScope, admissionNumber: { in: admissions }, status: { not: 'CANCELLED' } }, select: { admissionNumber: true, item: true, quantity: true, unit: true } });
+    const movements = await prisma.inKindMovement.findMany({ where: { ...schoolScope, admissionNumber: { in: admissions } }, select: { admissionNumber: true, item: true, quantity: true, unit: true } });
     return balances.map(value => `${value.student.data?.['Full name'] || value.student.title} (${admissionOf(value.student)}): fee balance KES ${value.balance.toFixed(2)}; transport KES ${value.transportBalance.toFixed(2)}; ${itemBalanceSummary(admissionOf(value.student),pledges,movements)}.`).join('\n');
   }
 
   if (/transport|vehicle|bus|van|car|route/.test(text)) {
-    if (!['SYSTEM_ADMIN','HEADTEACHER','BURSAR','DIRECTOR','TRANSPORT_MANAGER','DRIVER','PARENT','STUDENT'].includes(user.role)) return 'Transport assignments and vehicle details are limited to transport staff, school leaders, and linked parent/student accounts.';
-    const students = await prisma.moduleRecord.findMany({ where: { module: 'students' }, select: { id: true, title: true, data: true }, take: 3000 });
-    const linked = await linkedAdmissions(prisma,user);
+    if (!['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','BURSAR','DIRECTOR','TRANSPORT_MANAGER','DRIVER','PARENT','STUDENT'].includes(user.role)) return 'Transport assignments and vehicle details are limited to transport staff, school leaders, and linked parent/student accounts.';
+    const students = await prisma.moduleRecord.findMany({ where: { module: 'students', ...schoolScope }, select: { id: true, title: true, data: true }, take: 3000 });
+    const linked = await linkedAdmissions(prisma,user,schoolIds);
     const permitted = linked ? students.filter(row => linked.has(admissionOf(row))) : students;
     const matched = findMentionedStudent(permitted,text);
     const targets = matched ? [matched] : permitted;
-    const school = await prisma.school.findUnique({ where: { code: 'NEST-ZIWA' }, select: { id: true } });
-    if (!school) return 'No transport assignment data is available yet.';
-    const assignments = await prisma.transportAssignment.findMany({ where: { schoolId: school.id, status: 'ACTIVE', ...(matched ? { studentRecordId: matched.id } : linked ? { studentRecordId: { in: targets.map(row => row.id) } } : {}) }, include: { studentRecord: { select: { data: true, title: true } }, vehicle: { include: { route: true } }, route: true }, take: 100 });
+    const assignments = await prisma.transportAssignment.findMany({ where: { ...schoolScope, status: 'ACTIVE', ...(matched ? { studentRecordId: matched.id } : linked ? { studentRecordId: { in: targets.map(row => row.id) } } : {}) }, include: { studentRecord: { select: { data: true, title: true } }, vehicle: { include: { route: true } }, route: true }, take: 100 });
     if (!assignments.length) return 'No active transport assignments were found within your permitted records.';
     return assignments.slice(0,15).map(row => `${row.studentRecord.data?.['Full name'] || row.studentRecord.title}: ${row.vehicle.name || row.vehicle.registrationNo} (${row.vehicle.vehicleClass}), ${row.route?.name || row.vehicle.route?.name || 'no route'}, KES ${Number(row.feeAmount).toFixed(2)} per ${row.billingCycle.toLowerCase()}`).join('\n');
   }

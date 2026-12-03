@@ -34,6 +34,12 @@ async function flagCrossSchoolPaymentCollision({school,userId,channel,transactio
 
 export async function createStagedPayment({school,userId,input,recordTitle='STUDENT FEE PAYMENT'}) {
   const studentRecordId=input.studentRecordId||input.recordId;
+  const channel=normalizeChannel(input.channel||input.method||input.data?.Method);
+  const transactionCode=String(input.transactionCode||input.reference||input.data?.['Transaction code']||input.data?.Reference||input.data?.['Receipt number']||'').trim().toUpperCase()||null;
+  const idempotencyKey=String(input.idempotencyKey||'').trim()||randomUUID();
+  const replay=await prisma.paymentTransaction.findUnique({where:{idempotencyKey}});
+  if(replay&&replay.schoolId!==school.id)return flagCrossSchoolPaymentCollision({school,userId,channel,transactionCode});
+
   const student=await prisma.moduleRecord.findFirst({where:{id:studentRecordId,module:'students',schoolId:school.id,deletedAt:null}});
   if(!student)throw Object.assign(new Error('Select a valid student record.'),{status:400});
   const studentData=student.data||{};
@@ -42,9 +48,7 @@ export async function createStagedPayment({school,userId,input,recordTitle='STUD
   const className=String(studentData.Class||input.className||'').trim().toUpperCase();
   if(input.className&&className&&String(input.className).trim().toUpperCase()!==className)throw Object.assign(new Error('The selected class does not match the student register.'),{status:400});
 
-  const channel=normalizeChannel(input.channel||input.method||input.data?.Method);
   const allocation=['TUITION','TRANSPORT','OTHER_FEES'].includes(String(input.allocation||input.data?.['Fee type']||'').toUpperCase())?String(input.allocation||input.data?.['Fee type']||'').toUpperCase():'TUITION';
-  const transactionCode=String(input.transactionCode||input.reference||input.data?.['Transaction code']||input.data?.Reference||input.data?.['Receipt number']||'').trim().toUpperCase()||null;
   const rawItem=String(input.item||input.data?.['In-kind item']||'').trim().toUpperCase().replace(/[ -]+/g,'_');
   const item=IN_KIND_ITEMS.includes(rawItem)?rawItem:null;
   const quantity=Number(input.quantity??input.data?.Quantity);
@@ -84,11 +88,7 @@ export async function createStagedPayment({school,userId,input,recordTitle='STUD
   const concernText=issues.join(' ')||'Payment is awaiting verification against its receipt, delivery note, or statement.';
   const fingerprintData={studentRecordId,channel,transactionCode,allocation,amount,cashAmount,item,quantity:Number.isFinite(quantity)?quantity:null,unit,unitValue,explanation,deliveryReference:String(input.deliveryReference||input.data?.['Delivery note reference']||'').trim()};
   const requestFingerprint=fingerprint(fingerprintData);
-  const idempotencyKey=String(input.idempotencyKey||'').trim()||randomUUID();
-
-  const replay=await prisma.paymentTransaction.findUnique({where:{idempotencyKey}});
   if(replay){
-    if(replay.schoolId!==school.id)return flagCrossSchoolPaymentCollision({school,userId,channel,transactionCode});
     if(replay.requestFingerprint!==requestFingerprint){
       const concern=await prisma.$transaction(async tx=>{const created=await notifyPaymentConcern({db:tx,schoolId:school.id,paymentId:replay.id,channel,transactionCode,reason:'An idempotency key was reused with different payment details. Review both submissions.',createdById:userId,title:'Payment submission collision'});await tx.auditLog.create({data:{userId,action:'FLAG_PAYMENT_SUBMISSION_COLLISION',entity:'PaymentTransaction',entityId:replay.id,details:{channel,transactionCode,concernId:created.id}}});return created;});
       return {conflict:true,payment:replay,concern};
@@ -132,12 +132,17 @@ export async function createStagedPayment({school,userId,input,recordTitle='STUD
   return result;
   } catch (error) {
     if (error.code === 'P2002') {
+      const racedByKey=await prisma.paymentTransaction.findUnique({where:{idempotencyKey}});
+      if(racedByKey&&racedByKey.schoolId!==school.id)return flagCrossSchoolPaymentCollision({school,userId,channel,transactionCode});
+      if(racedByKey){
+        if(racedByKey.requestFingerprint===requestFingerprint)return {idempotent:true,payment:racedByKey};
+        const concern=await prisma.$transaction(async tx=>{const created=await notifyPaymentConcern({db:tx,schoolId:school.id,paymentId:racedByKey.id,channel,transactionCode,reason:'An idempotency key was reused with different payment details. Review both submissions.',createdById:userId,title:'Payment submission collision'});await tx.auditLog.create({data:{userId,action:'FLAG_PAYMENT_SUBMISSION_COLLISION',entity:'PaymentTransaction',entityId:racedByKey.id,details:{channel,transactionCode,concernId:created.id}}});return created;});
+        return {conflict:true,payment:racedByKey,concern};
+      }
       const racedByReference=transactionCode?await prisma.paymentTransaction.findFirst({where:{schoolId:school.id,channel,transactionCode}}):null;
-      const raced = racedByReference || await prisma.paymentTransaction.findUnique({where:{idempotencyKey}});
-      if (raced) {
-        if(raced.schoolId!==school.id)return flagCrossSchoolPaymentCollision({school,userId,channel,transactionCode});
-        const concern=await prisma.$transaction(async tx=>{const created=await notifyPaymentConcern({db:tx,schoolId:school.id,paymentId:raced.id,channel,transactionCode,reason:`A concurrent submission reused payment reference ${transactionCode||idempotencyKey}. It was stopped before posting; verify the original entry.`,createdById:userId,title:'Concurrent payment collision'});await tx.auditLog.create({data:{userId,action:'FLAG_PAYMENT_CONCURRENT_COLLISION',entity:'PaymentTransaction',entityId:raced.id,details:{channel,transactionCode,concernId:created.id}}});return created;});
-        return {conflict:true,payment:raced,concern};
+      if(racedByReference){
+        const concern=await prisma.$transaction(async tx=>{const created=await notifyPaymentConcern({db:tx,schoolId:school.id,paymentId:racedByReference.id,channel,transactionCode,reason:`A concurrent submission reused payment reference ${transactionCode}. It was stopped before posting; verify the original entry.`,createdById:userId,title:'Concurrent payment collision'});await tx.auditLog.create({data:{userId,action:'FLAG_PAYMENT_CONCURRENT_COLLISION',entity:'PaymentTransaction',entityId:racedByReference.id,details:{channel,transactionCode,concernId:created.id}}});return created;});
+        return {conflict:true,payment:racedByReference,concern};
       }
     }
     throw error;

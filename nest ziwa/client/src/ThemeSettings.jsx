@@ -35,6 +35,8 @@ export default function ThemeSettings({ request }) {
 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [personalMode,setPersonalMode]=useState('school');
+  const [personalBusy,setPersonalBusy]=useState(false);
 
   useEffect(() => {
     applyTheme(theme);
@@ -43,25 +45,28 @@ export default function ThemeSettings({ request }) {
 
   useEffect(() => {
     let active = true;
-
-    const API = (
-      import.meta.env.VITE_API_URL ||
-      'https://nestziwa1-4.onrender.com/api'
-    ).replace(/\/+$/, '');
-
-    fetch(`${API}/public/theme`)
-      .then(response => response.ok ? response.json() : null)
+    request('/assets/theme')
       .then(value => {
-        if (active && value?.green && value?.sky) {
-          setTheme(normalizeTheme(value));
-        }
+        if (active && value?.green && value?.sky) setTheme(normalizeTheme(value));
       })
-      .catch(() => {});
-
-    return () => {
-      active = false;
-    };
+      .catch(error => {
+        if (active) setMessage(error.message);
+      });
+    return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    let active=true;
+    request('/assets/personal-theme').then(value=>{
+      if(active&&value?.mode){
+        setPersonalMode(value.mode);
+        if(value.mode==='dark')document.documentElement.dataset.theme='dark';
+        if(value.mode==='light')document.documentElement.dataset.theme='light';
+        if(value.mode==='system')document.documentElement.dataset.theme='system';
+      }
+    }).catch(()=>{});
+    return()=>{active=false;};
+  },[request]);
 
   async function save() {
     setBusy(true);
@@ -80,8 +85,38 @@ export default function ThemeSettings({ request }) {
     }
   }
 
+  async function savePersonal(mode) {
+    setPersonalBusy(true);
+    setMessage('');
+    try {
+      await request('/assets/personal-theme',{
+        method:'PUT',
+        body:JSON.stringify({mode,colors:mode==='custom'?{green:theme.green,sky:theme.sky,primary:theme.green,secondary:theme.sky,accent:theme.sky,background:'#F7F6FA'}:null})
+      });
+      setPersonalMode(mode);
+      document.documentElement.dataset.theme=mode;
+      setMessage('Personal appearance saved. Your preference will remain after sign-in.');
+    } catch(error) {
+      setMessage(error.message);
+    } finally {
+      setPersonalBusy(false);
+    }
+  }
+
   return (
     <section className="theme-settings-card">
+      <div>
+        <div className="eyebrow">PERSONAL APPEARANCE</div>
+        <h2>Your theme</h2>
+        <p>Choose a preference for this account only.</p>
+        <div className="theme-swatches">
+          {['light','dark','system','school','custom'].map(mode=>(
+            <button type="button" key={mode} className={personalMode===mode?'primary-btn':'secondary-btn'} disabled={personalBusy} onClick={()=>savePersonal(mode)}>
+              {mode==='system'?'System default':mode[0].toUpperCase()+mode.slice(1)}
+            </button>
+          ))}
+        </div>
+      </div>
       <div>
         <div className="eyebrow">SCHOOL BRANDING</div>
         <h2>Website colours</h2>

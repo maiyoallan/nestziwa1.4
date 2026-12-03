@@ -22,9 +22,14 @@ if (failures.length) {
 } else {
   console.log(`Backend syntax check passed for ${files.length} JavaScript files.`);
   const prismaCli = path.join(root, 'node_modules', 'prisma', 'build', 'index.js');
+  const validationDatabaseUrl = process.env.DATABASE_URL || 'postgresql://build-check:build-check@127.0.0.1:5432/nest_ziwa?schema=public';
   const validation = spawnSync(process.execPath, [prismaCli, 'validate'], {
     cwd: root,
-    env: { ...process.env, DATABASE_URL: process.env.DATABASE_URL || 'postgresql://build-check:build-check@127.0.0.1:5432/nest_ziwa?schema=public' },
+    env: {
+      ...process.env,
+      DATABASE_URL: validationDatabaseUrl,
+      DATABASE_URL_UNPOOLED: process.env.DATABASE_URL_UNPOOLED || validationDatabaseUrl
+    },
     encoding: 'utf8'
   });
   if (validation.status !== 0) {
