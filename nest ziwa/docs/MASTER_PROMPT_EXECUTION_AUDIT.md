@@ -16,7 +16,7 @@ This report records the current source state and distinguishes implemented sourc
 - Student and parent portals, guardian links, payment prompts, fee/payment summaries, in-kind pledges/movements, academic result records, and transport assignments exist in source.
 - Accounting has school ledgers, journal posting/reversals, budgets, periods, bank transaction review, and legacy payment staging.
 - Salary batches, report-card/newsletter drafting, ID-card generation, file/image exports, PWA offline mutation queue, PWA installation, and service-worker retirement logic exist in source.
-- School isolation fixes are committed in `26bfa34` and `52a70c7`; the attendance/profile and admission work is committed in `8789f11` and `24e2473`.
+- School isolation fixes are committed in `26bfa34` and `52a70c7`; attendance/profile/admissions, stock ledger, and MFA recovery phases are recorded in `8789f11`, `24e2473`, `ce4c2ab`, and `29c310a`.
 
 ## Requirement-by-requirement findings
 
@@ -25,7 +25,7 @@ This report records the current source state and distinguishes implemented sourc
 | Central student profile | `ModuleRecord` is the operational student identity. The profile joins guardians, results, finance, transport, and contribution data by admission number or student record ID. Attendance, linked document/discipline views, and class/record history are being added. The older normalized `Student`, `Guardian`, `Invoice`, and `ExamResult` models are separate and are not the source used by current routes. | PARTIAL |
 | Student picture security | Photos are stored in `StudentPhoto`, validated/processed, and served through authenticated student-scoped routes. Teacher image access is now assignment-scoped; teacher upload is denied. | IMPLEMENTED IN SOURCE; DB integration not run |
 | Student type and admission classifications | Admission numbers can be generated and checked for duplicates. Student admissions now accept validated residence type, transport status, and combinable funding categories. Existing rows remain valid with these optional fields absent. Fee rules are deliberately not inferred from these classifications and remain a separate incomplete workflow. | PARTIAL; classifications implemented |
-| School section/class/stream | Static class options now include Senior School Grades 10–12 and a Senior School section, matching the KICD grade structure. A school-scoped `classes` register also exists, but options are not yet consistently sourced from each school's active configuration and promotion history remains generic record history. | PARTIAL |
+| School section/class/stream | Static defaults include Senior School Grades 10–12. When a school maintains its classes register, active class/section/stream entries now populate student admission controls; inactive entries stop being offered. Class writes validate section/grade rules and serialize duplicate checks per school. Existing unchanged legacy assignments remain editable. The register is still JSON-backed (so direct database writes bypass the application uniqueness guard), and promotion history remains generic record history. | PARTIAL |
 | Multi-school administration | `School`, `SchoolLink`, `schoolId` filters, and Director workspaces exist. Recent route work scopes accounting, student hub, imports, salary, notifications, audit, and transport. Dedicated legacy `Student`, `Staff`, `ClassRoom`, `Subject`, `Attendance`, `InventoryItem`, `Supplier`, `Purchase`, `TransportRoute`, and `Announcement` models are not uniformly school-owned or used by current workflows. Database-wide isolation is not yet proven. | PARTIAL / HIGH RISK UNTIL DB TEST |
 | Student financial and transport integration | Payment verification, accounting journals, student balance summaries, in-kind movements, and school-scoped transport assignments exist. Fee structures, invoice allocations/shared payment splitting, complete transport payment history, and transport change history are not fully modeled as one linked ledger. | PARTIAL |
 | Stores and contributions | In-kind pledges and receipts remain linked to student records. A new school-scoped stock catalog and append-only receipt/issue/adjustment ledger now enforce unique school item codes/references, row-locked stock updates, non-negative balances, and audit events. Supplier purchasing, procurement receiving linkage, configurable contribution expectations, and inventory reconciliation remain incomplete. | PARTIAL; stock ledger source implemented, migration pending |
@@ -56,6 +56,7 @@ This report records the current source state and distinguishes implemented sourc
 6. Added admission form selectors and server validation for optional residence, transport, and combinable funding classifications; no existing admissions or billing amounts were rewritten.
 7. Extended the supported class/section catalogue through Senior School and validated that Grades 10–12 use the Senior School section. The approved subject catalogue remains configurable by school.
 8. Added single-use privileged MFA recovery codes, a recovery-code sign-in path, recovery-code regeneration, and an administrator MFA reset flow that revokes the affected user's sessions and records an audit event.
+9. Connected the active school class register to student admission, added class/section/stream-aware validation, serialized duplicate class writes, and included stream in teacher assignment visibility and student class history.
 
 ## Migration requirements
 
@@ -67,16 +68,15 @@ This report records the current source state and distinguishes implemented sourc
 ## Next implementation order
 
 1. Finish the current teacher-scope and student-profile/attendance pass; test API behavior with the isolated integration suite, including cross-school IDs, double submissions, archive/restore, and privacy redaction.
-2. Integrate school class/stream configuration into student records without changing existing admissions or assuming curriculum/fee values.
-3. Link stock receiving/procurement and accepted in-kind contributions to ledger movements; add reconciliation and archival restore workflows.
-4. Improve assessment/CBC configuration and result correction/import workflows based on school-approved curriculum data.
-5. Unify file/document records and staff/student identities incrementally; preserve existing JSON records and legacy data.
-6. Complete permissions, MFA recovery, upload quarantine, backup/restore evidence, and provider-specific integrations only with the required isolated infrastructure and approved credentials.
-7. Run database-backed cross-school/security tests, browser workflows, and the final deployment-readiness audit. Production remains out of scope until separately approved.
+2. Link stock receiving/procurement and accepted in-kind contributions to ledger movements; add reconciliation and archival restore workflows.
+3. Improve assessment/CBC configuration and result correction/import workflows based on school-approved curriculum data.
+4. Unify file/document records and staff/student identities incrementally; preserve existing JSON records and legacy data.
+5. Complete permissions, upload quarantine, backup/restore evidence, and provider-specific integrations only with the required isolated infrastructure and approved credentials.
+6. Run database-backed cross-school/security tests, browser workflows, and the final deployment-readiness audit. Production remains out of scope until separately approved.
 
 ## Current verification limits
 
-- Source tests cover permission logic, school-scope regressions, inventory ledger arithmetic and scope invariants, one-time MFA recovery-code handling, admission name matching, and security helpers.
+- Source tests cover permission logic, school-scope regressions, inventory ledger arithmetic and scope invariants, one-time MFA recovery-code handling, dynamic class/stream validation, admission name matching, and security helpers.
 - Prisma schema validation/client generation and frontend production build are available locally.
 - Full database integration, migration execution, multi-device offline conflict tests, browser E2E, and live providers remain unverified.
 - This audit does not certify operational readiness; it is the working completion matrix for the authorized implementation roadmap.

@@ -16,6 +16,13 @@ test('student visibility requires a matching assigned class and section', () => 
   assert.equal(assignmentMatchesStudent(assignment, { Class: 'GRADE 5', Section: 'PRIMARY' }), false);
 });
 
+test('stream assignments narrow teacher access within a class and section', () => {
+  const assignment = { data: { Class: 'GRADE 4', Section: 'PRIMARY', Stream: 'NORTH' } };
+  assert.equal(assignmentMatchesStudent(assignment, { Class: 'GRADE 4', Section: 'PRIMARY', Stream: 'NORTH' }), true);
+  assert.equal(assignmentMatchesStudent(assignment, { Class: 'GRADE 4', Section: 'PRIMARY', Stream: 'SOUTH' }), false);
+  assert.equal(assignmentMatchesStudent(assignment, { Class: 'GRADE 4', Section: 'PRIMARY' }), false);
+});
+
 test('teacher academic record visibility is limited by assignment and subject', () => {
   const assignments = [
     { data: { Teacher: teacher.name, Class: 'GRADE 4', Section: 'PRIMARY', Subject: 'MATHEMATICS' } }

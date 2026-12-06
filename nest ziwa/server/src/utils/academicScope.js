@@ -13,7 +13,9 @@ export function assignmentMatchesStudent(assignment, studentData) {
   const studentClass = normalize(studentData?.Class);
   if (!assignedClass || !studentClass || assignedClass !== studentClass) return false;
   const assignedSection = normalize(assignment?.data?.Section);
-  return !assignedSection || assignedSection === normalize(studentData?.Section);
+  if (assignedSection && assignedSection !== normalize(studentData?.Section)) return false;
+  const assignedStream = normalize(assignment?.data?.Stream);
+  return !assignedStream || assignedStream === normalize(studentData?.Stream);
 }
 
 export function academicRecordMatchesAssignments(record, assignments, user) {

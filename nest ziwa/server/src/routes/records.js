@@ -3,7 +3,7 @@ import { z } from 'zod';
 import bcrypt from 'bcryptjs';
 import { randomBytes } from 'node:crypto';
 import { prisma } from '../db.js';
-import { modules } from '../config/modules.js';
+import { modules, STUDENT_CLASSES, STUDENT_SECTIONS } from '../config/modules.js';
 import { ADMISSION_NUMBER_FIELD, getAdmissionNumber, nextAdmissionNumber, normalizeAdmissionNumber } from '../utils/admissionNumbers.js';
 import { normalizeStudentData, validateStudentData } from '../utils/students.js';
 import { ensureSchoolAndChart, postBalancedEntry } from './accounting.js';
@@ -17,6 +17,37 @@ const ADMIN_FOLLOWUP_ROLES = ['BURSAR','HEADTEACHER','SYSTEM_ADMIN','DIRECTOR'];
 const payloadSchema = z.object({ title: z.string().trim().min(1).max(180), data: z.record(z.string(), z.any()) });
 const clean = value => String(value || '').trim();
 const normalized = value => clean(value).toLocaleLowerCase().replace(/\s+/g, ' ');
+async function schoolClassCatalog(schoolId) {
+  const rows = await prisma.moduleRecord.findMany({ where: { schoolId, module: 'classes', deletedAt: null }, select: { data: true } });
+  const active = rows.map(row => row.data || {}).filter(data => clean(data.Status).toUpperCase() !== 'INACTIVE');
+  const distinct = values => [...new Set(values.map(value => clean(value).toUpperCase()).filter(Boolean))].sort();
+  if (!rows.length) return { classes: STUDENT_CLASSES, sections: STUDENT_SECTIONS, streams: [], streamsByClass: {}, configured: false };
+  const classes = distinct(active.map(data => data['Class name']));
+  const sections = distinct(active.map(data => data.Section));
+  const streams = distinct(active.map(data => data.Stream));
+  const classSectionKeys = [...new Set(active.map(data => `${clean(data['Class name']).toUpperCase()}|${clean(data.Section).toUpperCase()}`))];
+  const streamsByClass = Object.fromEntries(classSectionKeys.map(key => {
+    const [className, section] = key.split('|');
+    return [key, distinct(active.filter(data => clean(data['Class name']).toUpperCase() === className && clean(data.Section).toUpperCase() === section).map(data => data.Stream))];
+  }));
+  return { classes, sections, streams, streamsByClass, configured: true };
+}
+function normalizeClassRegisterData(data = {}) {
+  const result = { ...data };
+  for (const field of ['Class name', 'Section', 'Stream', 'Academic year', 'Status']) if (typeof result[field] === 'string') result[field] = result[field].trim().toUpperCase();
+  return result;
+}
+function validateClassRegisterData(data = {}) {
+  const errors = [];
+  if (!clean(data['Class name'])) errors.push('Class name is required.');
+  if (!STUDENT_SECTIONS.includes(clean(data.Section).toUpperCase())) errors.push(`Section must be one of: ${STUDENT_SECTIONS.join(', ')}.`);
+  if (data.Status && !['ACTIVE', 'INACTIVE'].includes(clean(data.Status).toUpperCase())) errors.push('Class status must be ACTIVE or INACTIVE.');
+  if (/^GRADE (10|11|12)$/.test(clean(data['Class name']).toUpperCase()) && clean(data.Section).toUpperCase() !== 'SENIOR SCHOOL') errors.push('Grades 10 to 12 must be registered in Senior School.');
+  return errors;
+}
+function sameClassRegisterKey(left, right) {
+  return ['Class name', 'Section', 'Stream', 'Academic year'].every(field => normalized(left?.[field]) === normalized(right?.[field]));
+}
 function attendanceView(entry) {
   const studentData = entry.student?.data || {};
   const name = studentData['Full name'] || entry.student?.title || '';
@@ -283,7 +314,24 @@ router.get('/:module', async (req, res) => {
   }
   if (req.params.module === 'students') rows = rows.map(record => studentRecordForViewer(record, req.user));
   let moduleConfig = config;
-  if (req.params.module === 'examinations') {
+  if (req.params.module === 'students') {
+    const schoolId = (await resolveRequestSchool(req)).id;
+    let catalog = await schoolClassCatalog(schoolId);
+    if (req.user.role === 'TEACHER' && catalog.configured) {
+      const assignments = await teacherAssignments(req.user, schoolId);
+      const assigned = assignments.map(row => row.data || {});
+      const assignedClasses = new Set(assigned.map(data => clean(data.Class || data['Class name']).toUpperCase()).filter(Boolean));
+      const classRecords = await prisma.moduleRecord.findMany({ where: { schoolId, module: 'classes', deletedAt: null }, select: { data: true } });
+      const eligible = classRecords.map(row => row.data || {}).filter(data => assignedClasses.has(clean(data['Class name']).toUpperCase()));
+      catalog = {
+        ...catalog,
+        classes: [...assignedClasses],
+        sections: [...new Set(eligible.map(data => clean(data.Section).toUpperCase()).filter(Boolean))],
+        streams: [...new Set(eligible.map(data => clean(data.Stream).toUpperCase()).filter(Boolean))],
+      };
+    }
+    moduleConfig = { ...config, options: { ...config.options, Class: catalog.classes, Section: catalog.sections, Stream: catalog.streams }, ...(catalog.configured ? { selectFields: ['Class', 'Section', 'Stream'] } : {}), fieldHelp: { ...config.fieldHelp, Class: catalog.configured ? 'Choose a class registered and active for this school.' : config.fieldHelp?.Class } };
+  } else if (req.params.module === 'examinations') {
     const teacherSchoolIds = req.user.role === 'DIRECTOR'
       ? (await prisma.schoolLink.findMany({ where: { directorId: req.user.id }, select: { schoolId: true } })).map(link => link.schoolId)
       : [req.user.schoolId].filter(Boolean);
@@ -299,6 +347,12 @@ router.post('/:module', async (req, res) => {
   if (req.params.module === 'students' && req.user.role === 'BURSAR') return res.status(403).json({ message: 'Bursar student access is read-only.' });
   const parsed = payloadSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'A title and record data are required.' });
+  if (req.params.module === 'classes') {
+    const classData = normalizeClassRegisterData({ ...parsed.data.data, Status: parsed.data.data.Status || 'ACTIVE' });
+    const validationErrors = validateClassRegisterData(classData);
+    if (validationErrors.length) return res.status(400).json({ message: validationErrors.join(' ') });
+    parsed.data.data = classData;
+  }
   if (req.user.role === 'TEACHER') {
     const schoolId = await resolveUserSchoolId(req.user);
     if (!await teacherCanWriteRecord(req.user, req.params.module, parsed.data.data, schoolId)) return res.status(403).json({ message: 'Teachers may record attendance or assessments only for classes and subjects assigned to them.' });
@@ -331,10 +385,12 @@ router.post('/:module', async (req, res) => {
   let row;
   if (req.params.module === 'students') {
     const studentData = normalizeStudentData(parsed.data.data);
-    const validationErrors = validateStudentData(studentData);
+    const school = await resolveRequestSchool(req);
+    const catalog = await schoolClassCatalog(school.id);
+    const validationErrors = validateStudentData(studentData, catalog);
     if (validationErrors.length) return res.status(400).json({ message: validationErrors.join(' ') });
     const title = parsed.data.title.toUpperCase();
-  const schoolId = await resolveUserSchoolId(req.user);
+  const schoolId = school.id;
   const result = await prisma.$transaction(async (tx) => {
     await lockAdmissionNumberSequence(tx, schoolId);
     const values = await getStudentAdmissionNumbers(tx, schoolId);
@@ -352,12 +408,19 @@ router.post('/:module', async (req, res) => {
     if (result.duplicate) return res.status(409).json({ message: `Admission number ${getAdmissionNumber(parsed.data.data)} is already in use. The next available number is ${result.nextAdmissionNumber}.`, nextAdmissionNumber: result.nextAdmissionNumber });
     row = result.row;
   } else {
-    row = await prisma.$transaction(async (tx) => {
-      const schoolId = await resolveUserSchoolId(req.user);
+    const createdResult = await prisma.$transaction(async (tx) => {
+      const schoolId = (await resolveRequestSchool(req)).id;
+      if (req.params.module === 'classes' && clean(parsed.data.data.Status).toUpperCase() !== 'INACTIVE') {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${schoolId}), hashtext('classes-register'))`;
+        const current = await tx.moduleRecord.findMany({ where: { schoolId, module: 'classes', deletedAt: null }, select: { id: true, data: true } });
+        if (current.some(record => clean(record.data?.Status).toUpperCase() !== 'INACTIVE' && sameClassRegisterKey(record.data, parsed.data.data))) return { duplicate: true };
+      }
       const created = await tx.moduleRecord.create({ data: { module: req.params.module, ...parsed.data, createdById: req.user.id, schoolId } });
       await tx.auditLog.create({ data: { userId: req.user.id, action: 'CREATE', entity: req.params.module, entityId: created.id, details:{title:created.title,fields:Object.keys(created.data||{})} } });
-      return created;
+      return { row: created };
     });
+    if (createdResult.duplicate) return res.status(409).json({ message: 'An active class with this class, section, stream, and academic year already exists.' });
+    row = createdResult.row;
   }
   let accounting=null;
   if(['fees','payments','expenses'].includes(req.params.module)){
@@ -398,6 +461,12 @@ router.patch('/:module/:id', async (req, res) => {
     }
   }
   if (!existing) return res.status(404).json({ message: 'Record not found.' });
+  if (req.params.module === 'classes' && parsed.data.data) {
+    const classData = normalizeClassRegisterData({ ...existing.data, ...parsed.data.data });
+    const validationErrors = validateClassRegisterData(classData);
+    if (validationErrors.length) return res.status(400).json({ message: validationErrors.join(' ') });
+    parsed.data.data = classData;
+  }
   if (req.user.role === 'TEACHER') {
     const schoolId = await resolveUserSchoolId(req.user);
     const nextData = { ...(existing.data || {}), ...(parsed.data.data || {}) };
@@ -411,7 +480,15 @@ router.patch('/:module/:id', async (req, res) => {
   let row;
   if (req.params.module === 'students' && parsed.data.data) {
     const studentData = normalizeStudentData({ ...existing.data, ...parsed.data.data });
-    const validationErrors = validateStudentData(studentData);
+    const catalog = await schoolClassCatalog(existing.schoolId);
+    const validationOptions = {
+      ...catalog,
+      classes: [...new Set([...catalog.classes, ...(studentData.Class === existing.data?.Class ? [studentData.Class] : [])])],
+      sections: [...new Set([...catalog.sections, ...(studentData.Section === existing.data?.Section ? [studentData.Section] : [])])],
+      streams: [...new Set([...catalog.streams, ...(studentData.Stream === existing.data?.Stream && studentData.Stream ? [studentData.Stream] : [])])],
+      streamsByClass: { ...catalog.streamsByClass, ...(studentData.Class === existing.data?.Class && studentData.Section === existing.data?.Section && studentData.Stream ? { [`${studentData.Class}|${studentData.Section}`]: [...new Set([...(catalog.streamsByClass?.[`${studentData.Class}|${studentData.Section}`] || []), studentData.Stream])] } : {}) }
+    };
+    const validationErrors = validateStudentData(studentData, validationOptions);
     if (validationErrors.length) return res.status(400).json({ message: validationErrors.join(' ') });
     const updateData = { ...parsed.data, ...(parsed.data.title ? { title: parsed.data.title.toUpperCase() } : {}), data: studentData };
     const result = await prisma.$transaction(async (tx) => {
@@ -428,12 +505,19 @@ router.patch('/:module/:id', async (req, res) => {
     if (result.duplicate) return res.status(409).json({ message: `Admission number ${getAdmissionNumber(parsed.data.data)} is already in use.` });
     row = result.row;
   } else {
-    row = await prisma.$transaction(async (tx) => {
+    const updateResult = await prisma.$transaction(async (tx) => {
+      if (req.params.module === 'classes' && clean(parsed.data.data?.Status ?? existing.data?.Status).toUpperCase() !== 'INACTIVE') {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${existing.schoolId}), hashtext('classes-register'))`;
+        const current = await tx.moduleRecord.findMany({ where: { schoolId: existing.schoolId, module: 'classes', deletedAt: null, id: { not: existing.id } }, select: { id: true, data: true } });
+        if (current.some(record => clean(record.data?.Status).toUpperCase() !== 'INACTIVE' && sameClassRegisterKey(record.data, parsed.data.data || existing.data))) return { duplicate: true };
+      }
       const updated = await tx.moduleRecord.update({ where: { id: existing.id }, data: parsed.data });
       await tx.recordHistory.create({ data: { recordId: existing.id, userId: req.user.id, action: 'UPDATE', before: { title: existing.title, data: existing.data }, after: { title: updated.title, data: updated.data }, reason: parsed.data.reason || null } });
       await tx.auditLog.create({ data: { userId: req.user.id, action: 'UPDATE', entity: req.params.module, entityId: updated.id, details:{fields:Object.keys(parsed.data.data||{}),titleChanged:Boolean(parsed.data.title)} } });
-      return updated;
+      return { row: updated };
     });
+    if (updateResult.duplicate) return res.status(409).json({ message: 'An active class with this class, section, stream, and academic year already exists.' });
+    row = updateResult.row;
   }
   let accounting=null;
   if(['fees','payments','expenses'].includes(req.params.module)){

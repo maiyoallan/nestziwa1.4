@@ -121,8 +121,9 @@ async function buildHub(record, schoolId, viewer) {
   const results = exams.filter(row => String(row.data?.['Student admission number'] || row.data?.['Admission number'] || '').trim().toUpperCase() === admissionNumber);
   const linkedDocuments = documents.filter(row => isStudentLinkedData(row.data, record));
   const linkedDiscipline = discipline.filter(row => isStudentLinkedData(row.data, record));
-  const classHistory = history.filter(row => row.before?.data?.Class !== row.after?.data?.Class).map(row => ({
-    id: row.id, from: row.before?.data?.Class || '', to: row.after?.data?.Class || '',
+  const classLabel = data => [data?.Class, data?.Section, data?.Stream ? `Stream ${data.Stream}` : ''].filter(Boolean).join(' · ');
+  const classHistory = history.filter(row => ['Class','Section','Stream'].some(field => row.before?.data?.[field] !== row.after?.data?.[field])).map(row => ({
+    id: row.id, from: classLabel(row.before?.data), to: classLabel(row.after?.data),
     date: row.createdAt, reason: row.reason || '', changedBy: row.user?.name || 'School staff'
   }));
   const mayViewSensitive = ['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','ADMISSIONS','DIRECTOR','PARENT','STUDENT'].includes(viewer?.role);

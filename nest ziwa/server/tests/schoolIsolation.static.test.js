@@ -157,3 +157,14 @@ test('MFA recovery routes consume hashed codes once and admin reset revokes sess
   assert.match(users, /action: 'ADMIN_MFA_RESET'/);
   assert.match(limits, /mfaResetTargetLimit = rateLimit/);
 });
+
+test('student admission options are sourced from the active school class register', async () => {
+  const records = await source('routes/records.js');
+  const modules = await source('config/modules.js');
+  assert.match(records, /schoolClassCatalog\(schoolId\)/);
+  assert.match(records, /module: 'classes', deletedAt: null/);
+  assert.match(records, /Class: catalog\.classes, Section: catalog\.sections, Stream: catalog\.streams/);
+  assert.match(records, /pg_advisory_xact_lock\(hashtext\(\$\{schoolId\}\), hashtext\('classes-register'\)\)/);
+  assert.match(records, /sameClassRegisterKey/);
+  assert.match(modules, /classes: \{[^\n]*fields: \['Class name','Section','Stream','Academic year','Status'\]/);
+});

@@ -36,3 +36,9 @@ test('Senior School Grades 10 to 12 require the Senior School section', () => {
   assert.deepEqual(validateStudentData({ ...student, Class: 'GRADE 10', Section: 'SENIOR SCHOOL' }), []);
   assert.ok(validateStudentData({ ...student, Class: 'GRADE 10', Section: 'JUNIOR SCHOOL' }).some(error => error.includes('Senior School')));
 });
+
+test('school-registered class and stream options can extend static classes', () => {
+  const options = { classes: ['FORM 1'], sections: ['SECONDARY'], streams: ['NORTH'], streamsByClass: { 'FORM 1|SECONDARY': ['NORTH'] } };
+  assert.deepEqual(validateStudentData({ ...student, Class: 'FORM 1', Section: 'SECONDARY', Stream: 'NORTH' }, options), []);
+  assert.ok(validateStudentData({ ...student, Class: 'FORM 1', Section: 'SECONDARY', Stream: 'SOUTH' }, options).some(error => error.includes('not registered for FORM 1')));
+});
