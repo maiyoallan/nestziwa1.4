@@ -8,6 +8,7 @@ import { authenticate } from '../middleware/auth.js';
 import { passwordResetAccountLimit } from '../middleware/accountRateLimits.js';
 import { ACCOUNT_TOKEN_PURPOSE, createAccountToken, hashAccountToken, sendAccountLink } from '../services/accountLinks.js';
 import { isConfiguredFrontendOrigin } from '../services/frontendOrigins.js';
+import { consumeMfaRecoveryCode, createMfaRecoveryCodes } from '../utils/mfaRecoveryCodes.js';
 const router = Router();
 const privilegedRoles = ['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER','BURSAR','HR_OFFICER','DIRECTOR'];
 function refreshHash(value) {
@@ -89,7 +90,7 @@ async function createSession(user, req) {
   return { token, refreshToken, expiresAt };
 }
 router.post('/login', async (req, res) => {
-  const parsed = z.object({ email: z.string().email(), password: z.string().min(8), mfaCode: z.string().regex(/^\d{6}$/).optional() }).safeParse(req.body);
+  const parsed = z.object({ email: z.string().email(), password: z.string().min(8), mfaCode: z.string().regex(/^\d{6}$/).optional(), recoveryCode: z.string().max(30).optional() }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Enter a valid email and password.' });
   const email = safeEmail(parsed.data.email);
   const user = await prisma.user.findUnique({ where: { email } });
@@ -111,9 +112,22 @@ router.post('/login', async (req, res) => {
     return res.status(401).json({ message: 'Incorrect email or password.' });
   }
   if (privilegedRoles.includes(user.role) && user.mfaEnabled) {
-    if (!verifyTotp(user.mfaSecret, parsed.data.mfaCode)) {
+    let factorVerified = verifyTotp(user.mfaSecret, parsed.data.mfaCode);
+    if (!factorVerified && parsed.data.recoveryCode) {
+      const consumed = await prisma.$transaction(async tx => {
+        const rows = await tx.$queryRaw`SELECT "mfaRecoveryCodes" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`;
+        if (!rows.length) return false;
+        const result = consumeMfaRecoveryCode(rows[0].mfaRecoveryCodes, parsed.data.recoveryCode);
+        if (!result.valid) return false;
+        await tx.user.update({ where: { id: user.id }, data: { mfaRecoveryCodes: result.remaining } });
+        await tx.auditLog.create({ data: { userId: user.id, action: 'MFA_RECOVERY_CODE_USED', entity: 'User', entityId: user.id, ipAddress: req.ip } });
+        return true;
+      });
+      factorVerified = consumed;
+    }
+    if (!factorVerified) {
       await recordLoginAttempt(email, false, req.ip, user.id);
-      return res.status(403).json({ message: 'A valid MFA code is required for this privileged account.', mfaRequired: true });
+      return res.status(403).json({ message: 'Enter a valid authenticator code or an unused recovery code.', mfaRequired: true });
     }
   }
   await prisma.$transaction([
@@ -127,7 +141,7 @@ router.post('/login', async (req, res) => {
     token: session.token,
     ...(process.env.NODE_ENV !== 'production' ? { refreshToken: session.refreshToken } : {}),
     expiresAt: session.expiresAt,
-    user: { id: user.id, name: user.name, email: user.email, role: user.role, mustChangePassword: user.mustChangePassword }
+    user: { id: user.id, name: user.name, email: user.email, role: user.role, mustChangePassword: user.mustChangePassword, mfaEnabled: user.mfaEnabled }
   });
 });
 router.get('/me', authenticate, (req, res) => res.json({ user: req.user }));
@@ -141,8 +155,10 @@ router.post('/logout', authenticate, async (req,res) => {
 });
 router.post('/mfa/setup', authenticate, async (req, res) => {
   if (!privilegedRoles.includes(req.user.role)) return res.status(403).json({ message: 'MFA enrollment is restricted to privileged accounts.' });
+  const existing = await prisma.user.findUnique({ where: { id: req.user.id }, select: { mfaEnabled: true } });
+  if (existing?.mfaEnabled) return res.status(409).json({ message: 'MFA is already enabled. Use your recovery codes or ask an administrator to reset enrollment before setting up a new authenticator.' });
   const secret = base32Encode(randomBytes(20));
-  await prisma.user.update({ where: { id: req.user.id }, data: { mfaSecret: secret, mfaEnabled: false } });
+  await prisma.user.update({ where: { id: req.user.id }, data: { mfaSecret: secret, mfaEnabled: false, mfaRecoveryCodes: [] } });
   await prisma.auditLog.create({ data: { userId: req.user.id, action: 'MFA_SETUP_STARTED', entity: 'User', entityId: req.user.id, ipAddress: req.ip } });
   res.json({ secret, issuer: 'Nest Ziwa School Management', accountName: req.user.email });
 });
@@ -151,12 +167,27 @@ router.post('/mfa/enable', authenticate, async (req, res) => {
   const parsed = z.object({ code: z.string().regex(/^\d{6}$/) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Enter a six-digit authenticator code.' });
   const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+  if (!user?.mfaSecret || user.mfaEnabled) return res.status(409).json({ message: 'Start a new MFA setup before enabling it.' });
   if (!verifyTotp(user.mfaSecret, parsed.data.code)) return res.status(400).json({ message: 'The authenticator code is incorrect or expired.' });
+  const recovery = createMfaRecoveryCodes();
   await prisma.$transaction([
-    prisma.user.update({ where: { id: user.id }, data: { mfaEnabled: true } }),
+    prisma.user.update({ where: { id: user.id }, data: { mfaEnabled: true, mfaRecoveryCodes: recovery.hashes } }),
     prisma.auditLog.create({ data: { userId: user.id, action: 'MFA_ENABLED', entity: 'User', entityId: user.id, ipAddress: req.ip } })
   ]);
-  res.json({ mfaEnabled: true });
+  res.json({ mfaEnabled: true, recoveryCodes: recovery.codes });
+});
+router.post('/mfa/recovery-codes', authenticate, async (req, res) => {
+  if (!privilegedRoles.includes(req.user.role)) return res.status(403).json({ message: 'MFA recovery is restricted to privileged accounts.' });
+  const parsed = z.object({ code: z.string().regex(/^\d{6}$/) }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ message: 'Enter the current six-digit authenticator code to regenerate recovery codes.' });
+  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+  if (!user?.mfaEnabled || !verifyTotp(user.mfaSecret, parsed.data.code)) return res.status(403).json({ message: 'A valid current authenticator code is required.' });
+  const recovery = createMfaRecoveryCodes();
+  await prisma.$transaction([
+    prisma.user.update({ where: { id: user.id }, data: { mfaRecoveryCodes: recovery.hashes } }),
+    prisma.auditLog.create({ data: { userId: user.id, action: 'MFA_RECOVERY_CODES_REGENERATED', entity: 'User', entityId: user.id, ipAddress: req.ip } })
+  ]);
+  res.json({ recoveryCodes: recovery.codes });
 });
 router.post('/refresh', async (req, res) => {
   const parsed = z.object({ refreshToken: z.string().min(20).max(200).optional() }).safeParse(req.body);
@@ -206,7 +237,7 @@ router.post('/refresh', async (req, res) => {
     token,
     ...(process.env.NODE_ENV !== 'production' ? { refreshToken: renewed.refreshToken } : {}),
     expiresAt: renewed.expiresAt,
-    user: { id: renewed.user.id, name: renewed.user.name, email: renewed.user.email, role: renewed.user.role, mustChangePassword: renewed.user.mustChangePassword }
+    user: { id: renewed.user.id, name: renewed.user.name, email: renewed.user.email, role: renewed.user.role, mustChangePassword: renewed.user.mustChangePassword, mfaEnabled: renewed.user.mfaEnabled }
   });
 });
 router.post('/change-password', authenticate, async (req, res) => {

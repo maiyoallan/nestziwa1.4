@@ -6,6 +6,7 @@ import { prisma } from '../db.js';
 import { authenticate } from '../middleware/auth.js';
 import { normalizeKenyanPhone, paymentRequestHash, getPaymentPromptAdapter, initiatePrompt, adapterForDriver } from '../services/paymentGatewayService.js';
 import { isCurrentAcademicRecord } from '../utils/historicalRecords.js';
+import { addFeeLedgerRow, emptyFeeBuckets, feeAllocationBalance, feeAllocationForRecord } from '../utils/feeAllocation.js';
 import { confirmGatewayPrompt } from '../services/paymentSettlementService.js';
 
 const router = Router();
@@ -69,25 +70,17 @@ async function paymentBalance(admission, allocation, schoolId) {
     prisma.moduleRecord.findMany({ where: { schoolId, module: { in: ['fees','payments'] }, deletedAt: null }, select: { module: true, title: true, data: true } }),
     allocation === 'TRANSPORT' ? prisma.transportAssignment.findMany({ where: { schoolId, studentRecord: { data: { path: ['Admission number'], equals: admission } }, status: 'ACTIVE' }, select: { feeAmount: true } }) : Promise.resolve([])
   ]);
-  let fees = 0, paid = 0;
+  const buckets = emptyFeeBuckets();
   for (const row of rows) {
     const data = row.data || {};
     if (!isCurrentAcademicRecord(data)) continue;
     const currentAdmission = String(data['Student admission number'] || data['Admission number'] || '').trim().toUpperCase();
     if (currentAdmission !== admission) continue;
-    const isTransport = `${row.title} ${data.Category || ''} ${data['Fee type'] || ''}`.toUpperCase().includes('TRANSPORT');
-    if (allocation === 'TRANSPORT' && !isTransport) continue;
-    if (allocation !== 'TRANSPORT' && isTransport) continue;
-    const amount = Number(data['Amount (KES)'] ?? data.Amount ?? 0);
-    if (!Number.isFinite(amount)) continue;
-    if (row.module === 'fees' && !['CANCELLED','WAIVED','REJECTED'].includes(String(data.Status || '').toUpperCase())) fees += amount;
-    if (row.module === 'payments') {
-      const status = String(data['Verification status'] || '').toUpperCase();
-      if ((!status || status === 'VERIFIED_BALANCED') && !['CANCELLED','VOID','REVERSED','REJECTED'].includes(String(data.Status || '').toUpperCase())) paid += amount;
-    }
+    if (feeAllocationForRecord(row) !== allocation) continue;
+    addFeeLedgerRow(buckets, row);
   }
-  if (allocation === 'TRANSPORT' && fees === 0) fees = assignments.reduce((sum, row) => sum + Number(row.feeAmount), 0);
-  return Math.max(0, fees - paid);
+  if (allocation === 'TRANSPORT' && buckets.TRANSPORT.fees === 0) buckets.TRANSPORT.fees = assignments.reduce((sum, row) => sum + Number(row.feeAmount), 0);
+  return feeAllocationBalance(buckets, allocation);
 }
 
 router.post('/callbacks/:provider', async (req, res) => {
