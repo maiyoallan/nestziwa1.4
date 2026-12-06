@@ -4,11 +4,10 @@ import { z } from 'zod';
 import { prisma } from '../db.js';
 import { resolveRequestSchool } from '../utils/schoolScope.js';
 import { MAX_STUDENT_DOCUMENT_BYTES, STUDENT_DOCUMENT_CATEGORIES, validateStudentDocumentUpload } from '../utils/studentDocuments.js';
+import { roleCan } from '../config/permissions.js';
 
 const router = Router();
-const accessRoles = ['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','ADMISSIONS'];
-const portalRoles = ['PARENT','STUDENT'];
-const reviewerRoles = ['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER'];
+const canReviewDocuments = role => roleCan(role, 'documents:review');
 const safeMetadata = row => {
   const { data: _data, relatedRecord, ...metadata } = row;
   return { ...metadata, ...(relatedRecord ? { record: { id: relatedRecord.id, type: relatedRecord.module === 'hr' ? 'STAFF' : 'STUDENT', name: relatedRecord.data?.['Full name'] || relatedRecord.title, identifier: relatedRecord.data?.[relatedRecord.module === 'hr' ? 'Staff number' : 'Admission number'] || '' } } : {}) };
@@ -46,14 +45,14 @@ async function canPortalViewStudent(req, student, schoolId) {
 }
 
 router.use((req, res, next) => {
-  if (![...accessRoles,...portalRoles].includes(req.user?.role)) return res.status(403).json({ message: 'Student document access is restricted to authorized school staff and linked families.' });
+  if (!roleCan(req.user?.role, 'documents:view') && !roleCan(req.user?.role, 'documents:portal')) return res.status(403).json({ message: 'Student document access is restricted to authorized school staff and linked families.' });
   next();
 });
 
 router.get('/people', async (req, res) => {
-  if (!accessRoles.includes(req.user.role)) return res.status(403).json({ message: 'Student and staff roster access is restricted to authorized school staff.' });
+  if (!roleCan(req.user.role, 'documents:people')) return res.status(403).json({ message: 'Student and staff roster access is restricted to authorized school staff.' });
   const school = await resolveRequestSchool(req);
-  const includeStaff = ['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER'].includes(req.user.role);
+  const includeStaff = canReviewDocuments(req.user.role);
   const records = await prisma.moduleRecord.findMany({
     where: { schoolId: school.id, module: { in: includeStaff ? ['students','hr'] : ['students'] }, deletedAt: null },
     select: { id: true, module: true, title: true, data: true }, orderBy: { updatedAt: 'desc' }, take: 2500
@@ -64,13 +63,13 @@ router.get('/people', async (req, res) => {
 router.get('/', async (req, res) => {
   const school = await resolveRequestSchool(req);
   const relatedRecordId = String(req.query.relatedRecordId || req.query.studentRecordId || '').trim();
-  const portal = portalRoles.includes(req.user.role);
+  const portal = roleCan(req.user.role, 'documents:portal');
   if (portal && !relatedRecordId) return res.status(400).json({ message: 'Choose one linked student record to view documents.' });
   let personRecord = null;
   if (relatedRecordId) {
     personRecord = await prisma.moduleRecord.findFirst({ where: { id: relatedRecordId, module: { in: ['students','hr'] }, schoolId: school.id }, select: { id: true, schoolId: true, data: true, module: true, deletedAt: true } });
     if (!personRecord || (portal && !await canPortalViewStudent(req, personRecord, school.id))) return res.status(404).json({ message: 'Record not found or not linked to this account.' });
-    if (personRecord.module === 'hr' && !['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER'].includes(req.user.role)) return res.status(404).json({ message: 'Record not found in this school.' });
+    if (personRecord.module === 'hr' && !canReviewDocuments(req.user.role)) return res.status(404).json({ message: 'Record not found in this school.' });
     if (personRecord.deletedAt) return res.status(404).json({ message: 'Record not found in this school.' });
   }
   const rows = await prisma.studentDocumentFile.findMany({
@@ -82,7 +81,7 @@ router.get('/', async (req, res) => {
 });
 
 router.post('/', async (req, res) => {
-  if (!accessRoles.includes(req.user.role)) return res.status(403).json({ message: 'Only authorized school staff may upload student documents.' });
+  if (!roleCan(req.user.role, 'documents:upload')) return res.status(403).json({ message: 'Only authorized school staff may upload student documents.' });
   const parsed = z.object({
     relatedRecordId: z.string().trim().min(1).max(100),
     category: z.enum(STUDENT_DOCUMENT_CATEGORIES),
@@ -97,7 +96,7 @@ router.post('/', async (req, res) => {
   const school = await resolveRequestSchool(req);
   const person = await prisma.moduleRecord.findFirst({ where: { id: parsed.data.relatedRecordId, module: { in: ['students','hr'] }, schoolId: school.id, deletedAt: null }, select: { id: true, module: true } });
   if (!person) return res.status(404).json({ message: 'Student or staff record not found in this school.' });
-  if (person.module === 'hr' && !['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER'].includes(req.user.role)) return res.status(403).json({ message: 'Only school administrators may attach documents to staff records.' });
+  if (person.module === 'hr' && !canReviewDocuments(req.user.role)) return res.status(403).json({ message: 'Only school administrators may attach documents to staff records.' });
   const documentGroupId = parsed.data.documentGroupId || randomUUID();
   const saved = await prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${school.id}), hashtext(${documentGroupId}))`;
@@ -119,7 +118,7 @@ router.post('/', async (req, res) => {
 });
 
 router.post('/:id/review', async (req, res) => {
-  if (!reviewerRoles.includes(req.user.role)) return res.status(403).json({ message: 'Only an administrator or headteacher may review quarantined documents.' });
+  if (!canReviewDocuments(req.user.role)) return res.status(403).json({ message: 'Only an administrator or headteacher may review quarantined documents.' });
   const parsed = z.object({ status: z.enum(['APPROVED','REJECTED']), note: z.string().trim().min(5).max(500) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Choose approve or reject and provide a review note of at least five characters.' });
   const school = await resolveRequestSchool(req);
@@ -138,7 +137,7 @@ router.post('/:id/review', async (req, res) => {
 });
 
 router.get('/:id/review-download', async (req, res) => {
-  if (!reviewerRoles.includes(req.user.role)) return res.status(403).json({ message: 'Document review access is restricted to administrators and headteachers.' });
+  if (!canReviewDocuments(req.user.role)) return res.status(403).json({ message: 'Document review access is restricted to administrators and headteachers.' });
   const school = await resolveRequestSchool(req);
   const file = await scopedFile(req, req.params.id, school.id);
   if (!file) return res.status(404).json({ message: 'Document not found.' });
@@ -151,9 +150,9 @@ router.get('/:id/download', async (req, res) => {
   const school = await resolveRequestSchool(req);
   const file = await scopedFile(req, req.params.id, school.id);
   if (!file) return res.status(404).json({ message: 'Document not found.' });
-  if (file.relatedRecord.module === 'hr' && !['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER'].includes(req.user.role)) return res.status(404).json({ message: 'Document not found.' });
+  if (file.relatedRecord.module === 'hr' && !canReviewDocuments(req.user.role)) return res.status(404).json({ message: 'Document not found.' });
   if (file.status !== 'APPROVED') return res.status(403).json({ message: 'This document is quarantined and has not been approved for download.' });
-  if (portalRoles.includes(req.user.role) && !await canPortalViewStudent(req, file.relatedRecord, school.id)) return res.status(404).json({ message: 'Document not found or not linked to this account.' });
+  if (roleCan(req.user.role, 'documents:portal') && !await canPortalViewStudent(req, file.relatedRecord, school.id)) return res.status(404).json({ message: 'Document not found or not linked to this account.' });
   await prisma.auditLog.create({ data: { schoolId: school.id, userId: req.user.id, action: 'DOWNLOAD_STUDENT_DOCUMENT', entity: 'StudentDocumentFile', entityId: file.id, details: { version: file.version, sha256: file.sha256 } } });
   sendAttachment(res, file);
 });

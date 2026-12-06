@@ -2,12 +2,11 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../db.js';
 import { moduleSchoolWhere, resolveRequestSchool } from '../utils/schoolScope.js';
+import { roleCan } from '../config/permissions.js';
 
 const router = Router();
-const roles = ['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','BURSAR','EXAM_OFFICER','TEACHER','ADMISSIONS','STOREKEEPER','TRANSPORT_MANAGER','DIRECTOR'];
-
 router.get('/', async (req, res) => {
-  if (!roles.includes(req.user.role)) return res.status(403).json({ message: 'Access denied.' });
+  if (!roleCan(req.user.role, 'notifications:view')) return res.status(403).json({ message: 'Access denied.' });
   const schoolScope = req.user.role === 'DIRECTOR'
     ? await moduleSchoolWhere(req.user)
     : { schoolId: (await resolveRequestSchool(req)).id };
@@ -16,7 +15,7 @@ router.get('/', async (req, res) => {
 });
 
 router.post('/', async (req, res) => {
-  if (!['SYSTEM_ADMIN','HEADTEACHER','BURSAR','DIRECTOR'].includes(req.user.role)) return res.status(403).json({ message: 'Access denied.' });
+  if (!roleCan(req.user.role, 'notifications:create')) return res.status(403).json({ message: 'Access denied.' });
   const school = await resolveRequestSchool(req);
   const parsed = z.object({ title: z.string().trim().min(3).max(150), message: z.string().trim().min(3).max(1000), severity: z.enum(['INFO','WARNING','HIGH']).default('INFO'), targetRole: z.enum(['ALL','SYSTEM_ADMIN','BURSAR','HEADTEACHER','DIRECTOR','EXAM_OFFICER']).default('ALL'), entity: z.string().max(100).optional(), entityId: z.string().max(120).optional() }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Enter an alert title and message.' });
@@ -29,7 +28,7 @@ router.post('/', async (req, res) => {
 });
 
 router.patch('/:id/resolve', async (req, res) => {
-  if (!roles.includes(req.user.role)) return res.status(403).json({ message: 'Access denied.' });
+  if (!roleCan(req.user.role, 'notifications:resolve')) return res.status(403).json({ message: 'Access denied.' });
   const school = await resolveRequestSchool(req);
   const notification = await prisma.notification.findFirst({ where: { id: req.params.id, schoolId: school.id } });
   if (!notification) return res.status(404).json({ message: 'Alert not found.' });

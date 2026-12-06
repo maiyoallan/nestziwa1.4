@@ -336,7 +336,7 @@ test('student documents are versioned per school, quarantined, and protected by 
   assert.match(documents, /REVIEW_DOWNLOAD_STUDENT_DOCUMENT/);
   assert.match(documents, /if \(req\.user\.role === 'STUDENT'\)/);
   assert.match(documents, /req\.user\.role !== 'PARENT' \|\| req\.user\.schoolId !== schoolId/);
-  assert.match(documents, /if \(!accessRoles\.includes\(req\.user\.role\)\) return res\.status\(403\).*roster access/);
+  assert.match(documents, /roleCan\(req\.user\.role, 'documents:people'\).*roster access/);
   assert.match(studentHub, /isPortalViewer \? \{ status: 'APPROVED' \} : \{\}/);
   assert.match(studentHub, /documentFiles, discipline/);
   assert.match(app, /disableOfflineQueue&&\['POST','PATCH','PUT','DELETE'\]/);

@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { financeRoutePermission, roleCan } from '../src/config/permissions.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 test('system owner has all permissions', () => {
   assert.equal(roleCan('SYSTEM_OWNER', 'payroll:approve'), true);
@@ -39,4 +44,35 @@ test('accounting routes require view for reads, edit for mutations and school ma
   assert.equal(roleCan('DIRECTOR', financeRoutePermission('POST', '/journals')), true);
   assert.equal(roleCan('DIRECTOR', financeRoutePermission('POST', '/schools/link')), true);
   assert.equal(roleCan('BURSAR', financeRoutePermission('POST', '/journals')), true);
+});
+
+test('central permissions preserve staff, notification, communications, and document role boundaries', () => {
+  assert.equal(roleCan('SYSTEM_ADMIN', 'users:manage'), true);
+  assert.equal(roleCan('HEADTEACHER', 'users:manage'), false);
+  assert.equal(roleCan('HEADTEACHER', 'users:teacher-list'), true);
+  assert.equal(roleCan('TEACHER', 'users:manage'), false);
+  assert.equal(roleCan('TEACHER', 'communications:send'), true);
+  assert.equal(roleCan('EXAM_OFFICER', 'report-cards:send'), true);
+  assert.equal(roleCan('BURSAR', 'notifications:create'), true);
+  assert.equal(roleCan('PARENT', 'notifications:view'), false);
+  assert.equal(roleCan('DEPUTY_HEADTEACHER', 'notifications:view'), false);
+  assert.equal(roleCan('ADMISSIONS', 'documents:upload'), true);
+  assert.equal(roleCan('ADMISSIONS', 'documents:review'), false);
+  assert.equal(roleCan('PARENT', 'documents:portal'), true);
+  assert.equal(roleCan('PARENT', 'documents:review'), false);
+});
+
+test('legacy route families consult the central permission map for access decisions', async () => {
+  const read = name => readFile(path.resolve(here, '..', 'src', 'routes', name), 'utf8');
+  const [users, notifications, newsletters, reportCards, documents] = await Promise.all([
+    read('users.js'), read('notifications.js'), read('newsletters.js'), read('reportCards.js'), read('documents.js'),
+  ]);
+  assert.match(users, /roleCan\(req\.user\.role, 'users:manage'\)/);
+  assert.match(users, /roleCan\(req\.user\.role, 'users:teacher-list'\)/);
+  assert.match(notifications, /notifications:view/);
+  assert.match(newsletters, /communications:send/);
+  assert.match(reportCards, /report-cards:edit/);
+  assert.match(documents, /documents:review/);
+  assert.doesNotMatch(notifications, /const roles = \[/);
+  assert.doesNotMatch(reportCards, /const roles = \[/);
 });

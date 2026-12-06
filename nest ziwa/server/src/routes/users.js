@@ -5,13 +5,12 @@ import { z } from 'zod';
 import { prisma } from '../db.js';
 import { ACCOUNT_TOKEN_PURPOSE, createAccountToken, sendAccountLink } from '../services/accountLinks.js';
 import { activationTargetLimit, adminAccountLinkIpLimit, passwordResetTargetLimit, mfaResetTargetLimit } from '../middleware/accountRateLimits.js';
+import { roleCan } from '../config/permissions.js';
 
 const router = Router();
 const staffRoles = ['SYSTEM_ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER','EXAM_OFFICER','DIRECTOR','BURSAR','HR_OFFICER','TEACHER','ADMISSIONS','STOREKEEPER','TRANSPORT_MANAGER','DRIVER'];
-const managers = ['SYSTEM_OWNER','SYSTEM_ADMIN'];
-
 function requireManager(req, res, next) {
-  if (!managers.includes(req.user.role)) return res.status(403).json({ message: 'Only system owner or administrator accounts can manage staff logins.' });
+  if (!roleCan(req.user.role, 'users:manage')) return res.status(403).json({ message: 'Only system owner or administrator accounts can manage staff logins.' });
   next();
 }
 
@@ -89,7 +88,7 @@ async function issueLink(req, user, purpose) {
 }
 
 router.get('/teachers', async (req, res) => {
-  if (!['SYSTEM_ADMIN','HEADTEACHER','EXAM_OFFICER','TEACHER'].includes(req.user.role)) return res.status(403).json({ message: 'Access denied.' });
+  if (!roleCan(req.user.role, 'users:teacher-list')) return res.status(403).json({ message: 'Access denied.' });
   const scope = await schoolScope(req);
   if (!scope) return res.status(403).json({ message: 'Your account is not assigned to an active school.' });
   const teachers = await prisma.user.findMany({ where: { ...scope, role: 'TEACHER', isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 300 });
@@ -97,7 +96,7 @@ router.get('/teachers', async (req, res) => {
 });
 
 router.get('/', async (req, res) => {
-  if (!managers.includes(req.user.role)) return res.status(403).json({ message: 'Only system owner or administrator accounts can manage staff logins.' });
+  if (!roleCan(req.user.role, 'users:manage')) return res.status(403).json({ message: 'Only system owner or administrator accounts can manage staff logins.' });
   const scope = await schoolScope(req);
   if (!scope) return res.status(403).json({ message: 'Your account is not assigned to an active school.' });
   const users = await prisma.user.findMany({ where: scope, orderBy: { createdAt: 'desc' }, select: { id: true, name: true, email: true, role: true, schoolId: true, isActive: true, mustChangePassword: true, mfaEnabled: true, createdAt: true } });
@@ -105,7 +104,7 @@ router.get('/', async (req, res) => {
 });
 
 router.post('/', async (req, res) => {
-  if (!managers.includes(req.user.role)) return res.status(403).json({ message: 'Only system owner or administrator accounts can create staff logins.' });
+  if (!roleCan(req.user.role, 'users:manage')) return res.status(403).json({ message: 'Only system owner or administrator accounts can create staff logins.' });
   const parsed = z.object({ name: z.string().trim().min(2).max(120), email: z.string().email().transform(value => value.trim().toLowerCase()), role: z.enum(staffRoles) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Enter a name, valid email, and staff role.' });
   if (req.user.role === 'SYSTEM_ADMIN' && parsed.data.role === 'SYSTEM_ADMIN') return res.status(403).json({ message: 'Only the system owner can create another system administrator.' });
@@ -163,7 +162,7 @@ router.post('/:id/activation-link', requireManager, adminAccountLinkIpLimit, act
 });
 
 router.patch('/:id/status', async (req, res) => {
-  if (!managers.includes(req.user.role)) return res.status(403).json({ message: 'Only system owner or administrator accounts can change account status.' });
+  if (!roleCan(req.user.role, 'users:manage')) return res.status(403).json({ message: 'Only system owner or administrator accounts can change account status.' });
   const parsed = z.object({ isActive: z.boolean() }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Choose a valid account status.' });
   const target = await findManagedUser(req, req.params.id);

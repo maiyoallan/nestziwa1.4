@@ -4,6 +4,7 @@ import sanitizeHtml from 'sanitize-html';
 import { z } from 'zod';
 import { prisma } from '../db.js';
 import { moduleSchoolWhere, resolveUserSchoolId } from '../utils/schoolScope.js';
+import { roleCan } from '../config/permissions.js';
 
 const router = Router();
 const sendSchema = z.object({
@@ -12,7 +13,6 @@ const sendSchema = z.object({
   html: z.string().min(1).max(4000000)
 });
 const draftSchema = z.object({ id: z.string().optional(), subject: z.string().trim().min(3).max(180), html: z.string().min(1).max(4000000) });
-const newsletterRoles = ['SYSTEM_ADMIN','HEADTEACHER','TEACHER','EXAM_OFFICER'];
 function cleanNewsletterHtml(html) {
   return sanitizeHtml(html, {
     allowedTags: ['main','article','h1','h2','h3','p','div','span','br','hr','b','strong','i','em','u','ul','ol','li','table','tbody','tr','td','th','img','a'],
@@ -24,14 +24,14 @@ function cleanNewsletterHtml(html) {
 }
 
 router.get('/drafts', async (req, res) => {
-  if (!newsletterRoles.includes(req.user.role)) return res.status(403).json({ message: 'Access denied.' });
+  if (!roleCan(req.user.role, 'communications:view')) return res.status(403).json({ message: 'Access denied.' });
   const schoolWhere = await moduleSchoolWhere(req.user, { module: 'communications', deletedAt: null });
   const rows = await prisma.moduleRecord.findMany({ where: schoolWhere, orderBy: { updatedAt: 'desc' }, take: 100 });
   res.json({ drafts: rows.filter((row) => row.data?.['Newsletter HTML']).map((row) => ({ id: row.id, subject: row.data.Title || row.title, html: row.data['Newsletter HTML'], updatedAt: row.updatedAt })) });
 });
 
 router.post('/drafts', async (req, res) => {
-  if (!newsletterRoles.includes(req.user.role)) return res.status(403).json({ message: 'Access denied.' });
+  if (!roleCan(req.user.role, 'communications:edit')) return res.status(403).json({ message: 'Access denied.' });
   const parsed = draftSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'A newsletter subject and content are required.' });
   const html = cleanNewsletterHtml(parsed.data.html);
@@ -57,7 +57,7 @@ router.post('/drafts', async (req, res) => {
 });
 
 router.post('/send', async (req, res) => {
-  if (!newsletterRoles.includes(req.user.role)) return res.status(403).json({ message: 'You do not have permission to send school newsletters.' });
+  if (!roleCan(req.user.role, 'communications:send')) return res.status(403).json({ message: 'You do not have permission to send school newsletters.' });
   if (!process.env.SMTP_URL || !process.env.MAIL_FROM) return res.status(503).json({ message: 'Newsletter email is not configured. Set SMTP_URL and MAIL_FROM in the API environment first.' });
   const parsed = sendSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Enter a subject, valid recipient email addresses, and newsletter content.' });
