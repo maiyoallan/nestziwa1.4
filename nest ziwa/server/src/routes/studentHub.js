@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import { prisma } from '../db.js';
 import { modules } from '../config/modules.js';
-import { ensureSchoolAndChart } from './accounting.js';
 import { IN_KIND_ITEMS, ITEM_UNITS } from '../services/paymentService.js';
 import { z } from 'zod';
 import { isCurrentAcademicRecord } from '../utils/historicalRecords.js';
+import { moduleSchoolWhere, resolveRequestSchool } from '../utils/schoolScope.js';
 
 const router = Router();
 const admissionOf = record => String(record?.data?.['Admission number'] || '').trim().toUpperCase();
@@ -15,10 +15,10 @@ const contactKeys = data => [
   data?.['Phone number'] ? `p:${String(data['Phone number']).replace(/\D/g,'')}` : '',
   data?.['WhatsApp number'] ? `p:${String(data['WhatsApp number']).replace(/\D/g,'')}` : ''
 ].filter(key => key.length > 2);
-async function parentAdmissions(user) {
+async function parentAdmissions(user, schoolId) {
   const email = String(user.email || '').trim().toLowerCase();
-  if (!email) return [];
-  const guardians = await prisma.moduleRecord.findMany({ where: { module: 'guardians' }, select: { data: true } });
+  if (!email || !schoolId) return [];
+  const guardians = await prisma.moduleRecord.findMany({ where: { schoolId, module: 'guardians', deletedAt: null }, select: { data: true } });
   const linked = guardians.filter(row => String(row.data?.Email || '').trim().toLowerCase() === email);
   return [...new Set(linked.flatMap(guardianAdmission))];
 }
@@ -29,14 +29,14 @@ async function canReadStudent(req, record) {
     const link = await prisma.studentAccount.findUnique({ where: { userId: req.user.id } });
     return link?.recordId === record.id;
   }
-  if (req.user.role === 'PARENT') return (await parentAdmissions(req.user)).includes(admissionOf(record));
+  if (req.user.role === 'PARENT') return record.schoolId === req.user.schoolId && (await parentAdmissions(req.user, record.schoolId)).includes(admissionOf(record));
   return Boolean(modules.students.roles.includes(req.user.role) || ['BURSAR','TRANSPORT_MANAGER','DIRECTOR'].includes(req.user.role));
 }
 
 async function financialSummary(record, schoolId) {
   const admissionNumber = admissionOf(record);
   const [rows, pledges, movements, assignments] = await Promise.all([
-    prisma.moduleRecord.findMany({ where: { module: { in: ['fees','payments'] } }, select: { module: true, title: true, data: true } }),
+    prisma.moduleRecord.findMany({ where: { schoolId, module: { in: ['fees','payments'] }, deletedAt: null }, select: { module: true, title: true, data: true } }),
     prisma.inKindPledge.findMany({ where: { schoolId, admissionNumber, status: { not: 'CANCELLED' } } }),
     prisma.inKindMovement.findMany({ where: { schoolId, admissionNumber } }),
     prisma.transportAssignment.findMany({ where: { schoolId, studentRecordId: record.id, status: 'ACTIVE' }, include: { vehicle: { include: { route: true } }, route: true } })
@@ -84,8 +84,8 @@ async function buildHub(record, schoolId, viewer) {
   const admissionNumber = admissionOf(record);
   const [photo, guardians, exams, financial] = await Promise.all([
     prisma.studentPhoto.findUnique({ where: { recordId: record.id }, select: { updatedAt: true } }),
-    prisma.moduleRecord.findMany({ where: { module: 'guardians' }, select: { id: true, title: true, data: true } }),
-    prisma.moduleRecord.findMany({ where: { module: 'examinations' }, orderBy: { updatedAt: 'desc' }, take: 500 }),
+    prisma.moduleRecord.findMany({ where: { schoolId, module: 'guardians', deletedAt: null }, select: { id: true, title: true, data: true } }),
+    prisma.moduleRecord.findMany({ where: { schoolId, module: 'examinations', deletedAt: null }, orderBy: { updatedAt: 'desc' }, take: 500 }),
     financialSummary(record, schoolId)
   ]);
   const linkedGuardians = guardians.filter(row => guardianAdmission(row).includes(admissionNumber));
@@ -93,14 +93,14 @@ async function buildHub(record, schoolId, viewer) {
   if (viewer?.role === 'PARENT') {
     const email = String(viewer.email || '').trim().toLowerCase();
     siblingAdmissions.clear();
-    guardians.filter(row => String(row.data?.Email || '').trim().toLowerCase() === email).flatMap(guardianAdmission).forEach(value => siblingAdmissions.add(value));
+    if (record.schoolId === viewer.schoolId) guardians.filter(row => String(row.data?.Email || '').trim().toLowerCase() === email).flatMap(guardianAdmission).forEach(value => siblingAdmissions.add(value));
   } else if (viewer?.role === 'STUDENT') siblingAdmissions.clear();
   else {
     const currentKeys = new Set(linkedGuardians.flatMap(row => contactKeys(row.data || {})));
     if (currentKeys.size) for (const guardian of guardians) if (contactKeys(guardian.data || {}).some(key => currentKeys.has(key))) guardianAdmission(guardian).forEach(value => siblingAdmissions.add(value));
   }
   siblingAdmissions.delete(admissionNumber);
-  const studentRows = siblingAdmissions.size ? await prisma.moduleRecord.findMany({ where: { module: 'students' }, select: { id: true, title: true, data: true } }) : [];
+  const studentRows = siblingAdmissions.size ? await prisma.moduleRecord.findMany({ where: { schoolId, module: 'students', deletedAt: null }, select: { id: true, title: true, data: true } }) : [];
   const siblings = studentRows.filter(row => siblingAdmissions.has(admissionOf(row))).map(row => ({ id: row.id, title: row.title, data: row.data }));
   const results = exams.filter(row => String(row.data?.['Student admission number'] || row.data?.['Admission number'] || '').trim().toUpperCase() === admissionNumber);
   return {
@@ -114,10 +114,10 @@ async function buildHub(record, schoolId, viewer) {
 router.get('/children', async (req, res) => {
   if (req.user.role !== 'PARENT') return res.status(403).json({ message: 'Parent access required.' });
   try {
-    const admissions = await parentAdmissions(req.user);
+    const school = await resolveRequestSchool(req);
+    const admissions = await parentAdmissions(req.user, school.id);
     if (!admissions.length) return res.json({ children: [], message: 'No student records are linked to this login email. Contact the school office to update the parent email on the guardian record.' });
-    const records = await prisma.moduleRecord.findMany({ where: { module: 'students' }, orderBy: { updatedAt: 'desc' } });
-    const school = await ensureSchoolAndChart();
+    const records = await prisma.moduleRecord.findMany({ where: { schoolId: school.id, module: 'students', deletedAt: null }, orderBy: { updatedAt: 'desc' } });
     const children = await Promise.all(records.filter(record => admissions.includes(admissionOf(record))).map(record => buildHub(record, school.id, req.user)));
     res.json({ children });
   } catch (error) { res.status(error.status || 500).json({ message: error.message || 'Parent child records could not be loaded.' }); }
@@ -130,11 +130,11 @@ router.post('/:recordId/food-pledge', async (req, res) => {
   const unit = parsed.data.unit.toUpperCase();
   if (!ITEM_UNITS[parsed.data.item].includes(unit)) return res.status(400).json({ message: `Use ${ITEM_UNITS[parsed.data.item].join(' or ')} for this item.` });
   try {
-    const record = await prisma.moduleRecord.findFirst({ where: { id: req.params.recordId, module: 'students' } });
+    const schoolWhere = await moduleSchoolWhere(req.user, { id: req.params.recordId, module: 'students', deletedAt: null });
+    const record = await prisma.moduleRecord.findFirst({ where: schoolWhere });
     if (!record || !await canReadStudent(req, record)) return res.status(404).json({ message: 'Linked student record not found.' });
-    const school = await ensureSchoolAndChart();
     const pledge = await prisma.inKindPledge.create({ data: {
-      schoolId: school.id, studentRecordId: record.id, createdById: req.user.id,
+      schoolId: record.schoolId, studentRecordId: record.id, createdById: req.user.id,
       admissionNumber: admissionOf(record), className: String(record.data?.Class || '').toUpperCase(),
       item: parsed.data.item, quantity: parsed.data.quantity, unit, notes: parsed.data.notes || 'Parent in-kind pledge'
     } });
@@ -145,11 +145,11 @@ router.post('/:recordId/food-pledge', async (req, res) => {
 
 router.get('/:recordId', async (req, res) => {
   try {
-    const record = await prisma.moduleRecord.findFirst({ where: { id: req.params.recordId, module: 'students' } });
+    const schoolWhere = await moduleSchoolWhere(req.user, { id: req.params.recordId, module: 'students', deletedAt: null });
+    const record = await prisma.moduleRecord.findFirst({ where: schoolWhere });
     if (!record) return res.status(404).json({ message: 'Student record not found.' });
     if (!await canReadStudent(req, record)) return res.status(403).json({ message: 'You can only view a child linked to your account.' });
-    const school = await ensureSchoolAndChart();
-    const hub = await buildHub(record, school.id, req.user);
+    const hub = await buildHub(record, record.schoolId, req.user);
     if (req.user.role === 'STUDENT') hub.siblings = [];
     res.json({ hub });
   } catch (error) { res.status(error.status || 500).json({ message: error.message || 'Student hub could not be loaded.' }); }
@@ -157,7 +157,8 @@ router.get('/:recordId', async (req, res) => {
 
 router.get('/:recordId/photo', async (req, res) => {
   try {
-    const record = await prisma.moduleRecord.findFirst({ where: { id: req.params.recordId, module: 'students' }, include: { photo: true } });
+    const schoolWhere = await moduleSchoolWhere(req.user, { id: req.params.recordId, module: 'students', deletedAt: null });
+    const record = await prisma.moduleRecord.findFirst({ where: schoolWhere, include: { photo: true } });
     if (!record?.photo) return res.status(404).json({ message: 'Student photo not found.' });
     if (!await canReadStudent(req, record)) return res.status(403).json({ message: 'You can only view a child linked to your account.' });
     res.type(record.photo.mimeType).set('Cache-Control', 'private, no-store').send(Buffer.from(record.photo.data));

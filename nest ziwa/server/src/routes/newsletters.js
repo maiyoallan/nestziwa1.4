@@ -3,6 +3,7 @@ import nodemailer from 'nodemailer';
 import sanitizeHtml from 'sanitize-html';
 import { z } from 'zod';
 import { prisma } from '../db.js';
+import { moduleSchoolWhere, resolveUserSchoolId } from '../utils/schoolScope.js';
 
 const router = Router();
 const sendSchema = z.object({
@@ -24,7 +25,8 @@ function cleanNewsletterHtml(html) {
 
 router.get('/drafts', async (req, res) => {
   if (!newsletterRoles.includes(req.user.role)) return res.status(403).json({ message: 'Access denied.' });
-  const rows = await prisma.moduleRecord.findMany({ where: { module: 'communications' }, orderBy: { updatedAt: 'desc' }, take: 100 });
+  const schoolWhere = await moduleSchoolWhere(req.user, { module: 'communications', deletedAt: null });
+  const rows = await prisma.moduleRecord.findMany({ where: schoolWhere, orderBy: { updatedAt: 'desc' }, take: 100 });
   res.json({ drafts: rows.filter((row) => row.data?.['Newsletter HTML']).map((row) => ({ id: row.id, subject: row.data.Title || row.title, html: row.data['Newsletter HTML'], updatedAt: row.updatedAt })) });
 });
 
@@ -34,8 +36,10 @@ router.post('/drafts', async (req, res) => {
   if (!parsed.success) return res.status(400).json({ message: 'A newsletter subject and content are required.' });
   const html = cleanNewsletterHtml(parsed.data.html);
   const data = { Title: parsed.data.subject, Message: sanitizeHtml(html, { allowedTags: [], allowedAttributes: {} }), Audience: 'CUSTOM', 'Newsletter HTML': html, Status: 'DRAFT' };
+  const schoolId = await resolveUserSchoolId(req.user);
   if (parsed.data.id) {
-    const existing = await prisma.moduleRecord.findFirst({ where: { id: parsed.data.id, module: 'communications' } });
+    const existingWhere = await moduleSchoolWhere(req.user, { id: parsed.data.id, module: 'communications', deletedAt: null });
+    const existing = await prisma.moduleRecord.findFirst({ where: existingWhere });
     if (!existing?.data?.['Newsletter HTML']) return res.status(404).json({ message: 'Newsletter draft not found.' });
     const draft = await prisma.$transaction(async (tx) => {
       const saved = await tx.moduleRecord.update({ where: { id: existing.id }, data: { title: `NEWSLETTER: ${parsed.data.subject}`, data } });
@@ -45,7 +49,7 @@ router.post('/drafts', async (req, res) => {
     return res.json({ draft: { id: draft.id, subject: parsed.data.subject, html: draft.data['Newsletter HTML'], updatedAt: draft.updatedAt } });
   }
   const draft = await prisma.$transaction(async (tx) => {
-    const created = await tx.moduleRecord.create({ data: { module: 'communications', title: `NEWSLETTER: ${parsed.data.subject}`, data, createdById: req.user.id } });
+    const created = await tx.moduleRecord.create({ data: { module: 'communications', title: `NEWSLETTER: ${parsed.data.subject}`, data, createdById: req.user.id, schoolId } });
     await tx.auditLog.create({ data: { userId: req.user.id, action: 'CREATE', entity: 'Newsletter', entityId: created.id } });
     return created;
   });

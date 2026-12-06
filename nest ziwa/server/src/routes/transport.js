@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
-import { ensureSchoolAndChart } from './accounting.js';
+import { resolveRequestSchool } from '../utils/schoolScope.js';
 
 const router = Router();
 const readRoles = ['SYSTEM_ADMIN','HEADTEACHER','TRANSPORT_MANAGER','DRIVER','BURSAR','DIRECTOR'];
@@ -13,22 +13,16 @@ function authorize(req, res, write=false) {
   return true;
 }
 async function schoolFor(req) {
-  if (req.user.role !== 'DIRECTOR') return ensureSchoolAndChart();
-  const requested = String(req.query.schoolId || req.body.schoolId || '');
-  const links = await prisma.schoolLink.findMany({ where: { directorId: req.user.id }, include: { school: true } });
-  if (requested) {
-    const match = links.find(link => link.schoolId === requested);
-    if (!match) throw Object.assign(new Error('You can only access schools linked to your director account.'), { status: 403 });
-    return match.school;
-  }
-  if (links.length === 1) return links[0].school;
-  throw Object.assign(new Error('Choose a linked school first.'), { status: 400 });
+  return resolveRequestSchool(req);
 }
 
 router.get('/students', async (req, res) => {
   if (!authorize(req)) return;
-  const records = await prisma.moduleRecord.findMany({ where: { module: 'students' }, select: { id: true, title: true, data: true }, orderBy: { updatedAt: 'asc' }, take: 2000 });
-  res.json({ students: records });
+  try {
+    const school = await schoolFor(req);
+    const records = await prisma.moduleRecord.findMany({ where: { module: 'students', schoolId: school.id, deletedAt: null }, select: { id: true, title: true, data: true }, orderBy: { updatedAt: 'asc' }, take: 2000 });
+    res.json({ school, students: records });
+  } catch (error) { res.status(error.status || 500).json({ message: error.message || 'Students could not be loaded.' }); }
 });
 
 router.get('/', async (req, res) => {
@@ -81,7 +75,7 @@ router.post('/assignments', async (req, res) => {
   try {
     const school = await schoolFor(req);
     const [student, vehicle] = await Promise.all([
-      prisma.moduleRecord.findFirst({ where: { id: parsed.data.studentRecordId, module: 'students' } }),
+      prisma.moduleRecord.findFirst({ where: { id: parsed.data.studentRecordId, module: 'students', schoolId: school.id, deletedAt: null } }),
       prisma.vehicle.findFirst({ where: { id: parsed.data.vehicleId, OR: [{ schoolId: school.id }, { schoolId: null }] } })
     ]);
     if (!student) return res.status(404).json({ message: 'Student not found.' });
@@ -113,7 +107,8 @@ router.post('/assignments', async (req, res) => {
 router.post('/assignments/:id/end', async (req, res) => {
   if (!authorize(req, res, true)) return;
   try {
-    const assignment = await prisma.transportAssignment.findUnique({ where: { id: req.params.id } });
+    const school = await schoolFor(req);
+    const assignment = await prisma.transportAssignment.findFirst({ where: { id: req.params.id, schoolId: school.id } });
     if (!assignment) return res.status(404).json({ message: 'Transport assignment not found.' });
     if (assignment.status !== 'ACTIVE') return res.status(409).json({ message: 'This transport assignment has already ended.' });
     const updated = await prisma.$transaction(async (tx) => {

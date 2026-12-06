@@ -26,7 +26,7 @@ router.use(authorize);
 router.get('/staff', async (req, res) => {
   try {
     const school = await schoolFor(req);
-    const records = await prisma.moduleRecord.findMany({ where: { module: 'hr' }, orderBy: { updatedAt: 'asc' }, take: 1000 });
+    const records = await prisma.moduleRecord.findMany({ where: { module: 'hr', schoolId: school.id, deletedAt: null }, orderBy: { updatedAt: 'asc' }, take: 1000 });
     res.json({ school, staff: records });
   } catch (error) { errorResponse(res, error); }
 });
@@ -54,7 +54,7 @@ router.post('/runs', async (req, res) => {
       if (seen.has(item.staffRecordId)) return res.status(400).json({ message: 'A staff member can appear only once in each salary run.' });
       seen.add(item.staffRecordId);
     }
-    const staffRecords = await prisma.moduleRecord.findMany({ where: { id: { in: [...seen] }, module: 'hr' }, select: { id: true } });
+    const staffRecords = await prisma.moduleRecord.findMany({ where: { id: { in: [...seen] }, module: 'hr', schoolId: school.id, deletedAt: null }, select: { id: true } });
     if (staffRecords.length !== seen.size) return res.status(400).json({ message: 'One or more selected staff records are invalid.' });
     const totalAmount = Math.round(parsed.data.items.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
     const requestHash = paymentRequestHash({ schoolId: school.id, channel: parsed.data.channel, items: [...parsed.data.items].sort((a,b)=>a.staffRecordId.localeCompare(b.staffRecordId)) });
@@ -100,7 +100,7 @@ router.post('/runs/:id/sandbox-confirm', async (req, res) => {
         const changed = await tx.salaryRun.updateMany({ where: { id: run.id, status: 'PENDING_CONFIRMATION' }, data: { status: 'UNBALANCED', failureReason: reason } });
         if (changed.count !== 1) throw Object.assign(new Error('This salary run changed during confirmation. Refresh it before taking further action.'), { status: 409 });
         const saved = await tx.salaryRun.findUnique({ where: { id: run.id } });
-        await tx.notification.createMany({ data: ['DIRECTOR','SYSTEM_ADMIN','HEADTEACHER','BURSAR'].map(targetRole => ({ targetRole, severity: 'HIGH', title: 'Salary payout needs follow-up', message: reason, entity: 'SalaryRun', entityId: run.id })) });
+        await tx.notification.createMany({ data: ['DIRECTOR','SYSTEM_ADMIN','HEADTEACHER','BURSAR'].map(targetRole => ({ schoolId: run.schoolId, targetRole, severity: 'HIGH', title: 'Salary payout needs follow-up', message: reason, entity: 'SalaryRun', entityId: run.id })) });
         await tx.auditLog.create({ data: { userId: req.user.id, action: 'FLAG_SALARY_PAYOUT_MISMATCH', entity: 'SalaryRun', entityId: run.id, details: { schoolId: run.schoolId, expectedAmount: Number(run.totalAmount), receivedAmount: confirmedAmount, channel: run.channel } } });
         return saved;
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });

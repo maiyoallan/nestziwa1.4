@@ -44,3 +44,63 @@ test('manual payment endpoints resolve an assigned school instead of the default
   assert.doesNotMatch(code, /return ensureSchoolAndChart\(\)/);
   assert.match(code, /module:'students',schoolId:school\.id/);
 });
+
+test('accounting student balances and bank matching are restricted to the active school', async () => {
+  const code = await source('routes/accounting.js');
+  assert.match(code, /router\.get\('\/student-balances',async\(req,res\)=>\{\s*const school=await currentSchool\(req\),schoolId=school\.id/);
+  assert.match(code, /where:\{schoolId,module:\{in:\['fees','payments'\]\},deletedAt:null\}/);
+  assert.match(code, /inKindPledge\.findMany\(\{where:\{schoolId,/);
+  assert.match(code, /transportAssignment\.findMany\(\{where:\{schoolId,status:'ACTIVE'/);
+  assert.match(code, /module:'students',schoolId:school\.id,deletedAt:null/);
+});
+
+test('parent and student hubs scope guardians, results, fees, and photos to the linked school', async () => {
+  const code = await source('routes/studentHub.js');
+  assert.match(code, /parentAdmissions\(user, schoolId\)/);
+  assert.match(code, /schoolId, module: 'guardians', deletedAt: null/);
+  assert.match(code, /schoolId, module: 'examinations', deletedAt: null/);
+  assert.match(code, /moduleSchoolWhere\(req\.user, \{ id: req\.params\.recordId, module: 'students', deletedAt: null \}\)/);
+});
+
+test('admission suggestions and exam teacher lists stay inside the caller school', async () => {
+  const code = await source('routes/records.js');
+  assert.match(code, /getStudentAdmissionNumbers\(db = prisma, schoolId, excludeId\)/);
+  assert.match(code, /schoolId, deletedAt: null/);
+  assert.match(code, /schoolId: \{ in: teacherSchoolIds \}/);
+  assert.match(code, /schoolId: link\.record\.schoolId, deletedAt: null/);
+});
+
+test('director scopes stay flat and are retained by import batch and recipient filters', async () => {
+  const scope = await source('utils/schoolScope.js');
+  const imports = await source('routes/imports.js');
+  assert.match(scope, /return \{ \.\.\.extra, schoolId: \{ in: schoolIds \} \}/);
+  assert.match(imports, /schoolWhere\.schoolId \? \{ schoolId: schoolWhere\.schoolId \}/);
+  assert.match(imports, /schoolWhere\.schoolId \? \{ schoolId: schoolWhere\.schoolId \} : \{\}/);
+});
+
+test('finance, salary, and transport mutations bind records to the selected school', async () => {
+  const accounting = await source('routes/accounting.js');
+  const salary = await source('routes/salaryRuns.js');
+  const transport = await source('routes/transport.js');
+  assert.match(accounting, /id:p\.data\.recordId,module:p\.data\.module,schoolId:school\.id,deletedAt:null/);
+  assert.match(salary, /module: 'hr', schoolId: school\.id, deletedAt: null/);
+  assert.match(salary, /id: \{ in: \[\.\.\.seen\] \}, module: 'hr', schoolId: school\.id/);
+  assert.match(transport, /module: 'students', schoolId: school\.id, deletedAt: null/);
+  assert.match(transport, /transportAssignment\.findFirst\(\{ where: \{ id: req\.params\.id, schoolId: school\.id \} \}\)/);
+  assert.doesNotMatch(transport, /where: \{ module: 'students' \}/);
+});
+
+test('audit and notification data carry school ownership and are filtered on reads', async () => {
+  const schema = await readFile(path.resolve(here, '..', 'prisma', 'schema.prisma'), 'utf8');
+  const migration = await readFile(path.resolve(here, '..', 'prisma', 'migrations', '20261206090000_school_scoped_audit_notifications', 'migration.sql'), 'utf8');
+  const notifications = await source('routes/notifications.js');
+  const director = await source('routes/director.js');
+  assert.match(schema, /model AuditLog \{[\s\S]*?schoolId\s+String\?/);
+  assert.match(schema, /model Notification \{[\s\S]*?schoolId String\?/);
+  assert.match(migration, /UPDATE "AuditLog"[\s\S]*?app_user\."schoolId"/);
+  assert.match(migration, /ON DELETE SET NULL/);
+  assert.match(notifications, /schoolId: school\.id/);
+  assert.match(notifications, /schoolId: school\.id \} \}\)/);
+  assert.match(director, /auditLog\.findMany\(\{where,include/);
+  assert.match(director, /auditLog\.count\(\{where\}\)/);
+});

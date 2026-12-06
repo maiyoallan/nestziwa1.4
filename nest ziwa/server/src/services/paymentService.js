@@ -18,7 +18,7 @@ function fingerprint(data){return createHash('sha256').update(JSON.stringify(dat
 
 export async function notifyPaymentConcern({db=prisma,schoolId,paymentId,channel,transactionCode,reason,createdById,title='Payment needs administration follow-up'}) {
   const concern=await db.paymentConcern.create({data:{schoolId,paymentId:paymentId||null,channel:channel||null,transactionCode:transactionCode||null,reason,createdById}});
-  await db.notification.createMany({data:ADMIN_FOLLOWUP_ROLES.map(targetRole=>({targetRole,severity:'HIGH',title,message:reason,entity:'PaymentConcern',entityId:concern.id}))});
+  await db.notification.createMany({data:ADMIN_FOLLOWUP_ROLES.map(targetRole=>({schoolId,targetRole,severity:'HIGH',title,message:reason,entity:'PaymentConcern',entityId:concern.id}))});
   return concern;
 }
 

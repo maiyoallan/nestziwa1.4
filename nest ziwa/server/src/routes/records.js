@@ -9,7 +9,7 @@ import { normalizeStudentData, validateStudentData } from '../utils/students.js'
 import { ensureSchoolAndChart, postBalancedEntry } from './accounting.js';
 import { createHash } from 'node:crypto';
 import { createStagedPayment, normalizeChannel } from '../services/paymentService.js';
-import { resolveUserSchoolId, moduleSchoolWhere } from '../utils/schoolScope.js';
+import { resolveRequestSchool, resolveUserSchoolId, moduleSchoolWhere } from '../utils/schoolScope.js';
 import { ACCOUNT_TOKEN_PURPOSE, createAccountToken, sendAccountLink } from '../services/accountLinks.js';
 const router = Router();
 const ADMIN_FOLLOWUP_ROLES = ['BURSAR','HEADTEACHER','SYSTEM_ADMIN','DIRECTOR'];
@@ -17,16 +17,17 @@ const payloadSchema = z.object({ title: z.string().trim().min(1).max(180), data:
 async function createFinancialReviewAlert(record,module,userId,{message,severity='WARNING',failed=false,errorCode=null}) {
   const title=failed?'Financial ledger posting failed':'Financial record needs accounting review';
   await prisma.$transaction(async tx=>{
-    await tx.notification.createMany({data:ADMIN_FOLLOWUP_ROLES.map(targetRole=>({targetRole,severity,title,message:`${record.title}: ${message}`,entity:module,entityId:record.id}))});
+    await tx.notification.createMany({data:ADMIN_FOLLOWUP_ROLES.map(targetRole=>({schoolId:record.schoolId,targetRole,severity,title,message:`${record.title}: ${message}`,entity:module,entityId:record.id}))});
     await tx.auditLog.create({data:{userId,action:failed?'FINANCIAL_LEDGER_POST_FAILED':'FINANCIAL_RECORD_NEEDS_REVIEW',entity:module,entityId:record.id,details:{severity,errorCode,message}}});
   });
 }
-async function getStudentAdmissionNumbers(db = prisma, excludeId) {
-  const rows = await db.moduleRecord.findMany({ where: { module: 'students', deletedAt: null, ...(excludeId ? { id: { not: excludeId } } : {}) }, select: { data: true } });
+async function getStudentAdmissionNumbers(db = prisma, schoolId, excludeId) {
+  const rows = await db.moduleRecord.findMany({ where: { module: 'students', schoolId, deletedAt: null, ...(excludeId ? { id: { not: excludeId } } : {}) }, select: { data: true } });
   return rows.map((row) => getAdmissionNumber(row.data)).filter(Boolean);
 }
-async function lockAdmissionNumberSequence(tx) {
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('nest-ziwa-student-admission-number')::bigint)::text AS locked`;
+async function lockAdmissionNumberSequence(tx, schoolId) {
+  const lockKey = `nest-ziwa-student-admission-number:${schoolId}`;
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)::text AS locked`;
 }
 async function autoPostFinanceRecord(record,module,userId){
  if(!['fees','payments','expenses'].includes(module))return null;
@@ -35,7 +36,7 @@ async function autoPostFinanceRecord(record,module,userId){
  if(module==='fees'&&['CANCELLED','WAIVED','REJECTED'].includes(status))return {posted:false,message:'Inactive fee record was saved without a journal posting.'};
  if(['fees','payments'].includes(module)&&!String(data['Student admission number']||data['Admission number']||'').trim())return {posted:false,message:'Add the student admission number before creating a fee or payment ledger entry.'};
  const amount=Number(data['Amount (KES)']??data.Amount);if(!Number.isFinite(amount)||amount<=0)return {posted:false,message:'Record saved, but a positive amount is required before accounting can post it.'};
- const school=await ensureSchoolAndChart();const accounts=await prisma.ledgerAccount.findMany({where:{schoolId:school.id,code:{in:['1000','1010','1020','1100','4000','5000']}}});const byCode=new Map(accounts.map(account=>[account.code,account]));const method=String(data.Method||'').toUpperCase();const cashCode=module==='expenses'?(method.includes('CASH')?'1000':method.includes('PETTY')?'1010':'1020'):(module==='payments'&&method.includes('CASH')?'1000':module==='payments'&&method.includes('PETTY')?'1010':'1020');const cash=byCode.get(cashCode);
+ const school=record.schoolId?await prisma.school.findFirst({where:{id:record.schoolId,isActive:true}}):null;if(!school)throw Object.assign(new Error('Financial record is not linked to an active school.'),{status:403});await ensureSchoolAndChart(prisma,school);const accounts=await prisma.ledgerAccount.findMany({where:{schoolId:school.id,code:{in:['1000','1010','1020','1100','4000','5000']}}});const byCode=new Map(accounts.map(account=>[account.code,account]));const method=String(data.Method||'').toUpperCase();const cashCode=module==='expenses'?(method.includes('CASH')?'1000':method.includes('PETTY')?'1010':'1020'):(module==='payments'&&method.includes('CASH')?'1000':module==='payments'&&method.includes('PETTY')?'1010':'1020');const cash=byCode.get(cashCode);
  let lines,description;
  if(module==='fees'){description=`Fee charge: ${record.title}`;lines=[{accountId:byCode.get('1100').id,debit:amount},{accountId:byCode.get('4000').id,credit:amount}];}
  else if(module==='payments'){description=`Fee payment: ${record.title}`;lines=[{accountId:cash.id,debit:amount,cashbook:cashCode==='1000'?'MAIN':cashCode==='1010'?'PETTY':'BANK'},{accountId:byCode.get('1100').id,credit:amount}];}
@@ -47,17 +48,18 @@ async function findPostedFinancialJournal(record,module){
  const matches=[{sourceType:`LEGACY_${module.toUpperCase()}`,sourceId:record.id}];
  const bankTransactionId=module==='payments'?record.data?.['Bank transaction id']:null;
  if(bankTransactionId)matches.push({sourceType:'BANK',sourceId:String(bankTransactionId)});
- return prisma.journalEntry.findFirst({where:{OR:matches}});
+ return prisma.journalEntry.findFirst({where:{schoolId:record.schoolId,OR:matches}});
 }
 async function findManagedPayment(record,module){
  const paymentId=module==='payments'?record.data?.['Payment transaction id']:null;
- return paymentId?prisma.paymentTransaction.findUnique({where:{id:String(paymentId)}}):null;
+ return paymentId?prisma.paymentTransaction.findFirst({where:{id:String(paymentId),schoolId:record.schoolId}}):null;
 }
 
 router.get('/admission-number/suggest', async (req, res) => {
   const config = modules.students;
   if (!config.roles.includes(req.user.role)) return res.status(403).json({ message: 'Access denied.' });
-  const values = await getStudentAdmissionNumbers();
+  const schoolId = await resolveUserSchoolId(req.user);
+  const values = await getStudentAdmissionNumbers(prisma, schoolId);
   res.json({ nextAdmissionNumber: nextAdmissionNumber(values) });
 });
 
@@ -79,6 +81,7 @@ router.post('/students/:recordId/student-account', async (req, res) => {
   const result = await prisma.$transaction(async (tx) => {
     let account = await tx.user.findUnique({ where: { email } });
     if (account && account.role !== 'STUDENT') return { conflict: 'That email belongs to a non-student account.' };
+    if (account?.schoolId && account.schoolId !== schoolId) return { conflict: 'That student account belongs to a different school.' };
     if (!account) {
       account = await tx.user.create({
         data: {
@@ -128,7 +131,8 @@ router.post('/students/:recordId/photo', async (req, res) => {
   } else if (!modules.students.roles.includes(req.user.role)) return res.status(403).json({ message: 'Access denied.' });
   const parsed = z.object({ fileName: z.string().min(1).max(180), mimeType: z.enum(['image/jpeg','image/png','image/webp']), dataBase64: z.string().min(1) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Upload a PNG, JPG, or WebP student photo.' });
-  const record = await prisma.moduleRecord.findFirst({ where: { id: req.params.recordId, module: 'students' } });
+  const schoolWhere = await moduleSchoolWhere(req.user, { id: req.params.recordId, module: 'students', deletedAt: null });
+  const record = await prisma.moduleRecord.findFirst({ where: schoolWhere });
   if (!record) return res.status(404).json({ message: 'Student record not found.' });
   const bytes = Buffer.from(parsed.data.dataBase64, 'base64');
   if (!bytes.length || bytes.length > 3 * 1024 * 1024) return res.status(400).json({ message: 'Student photos must be smaller than 3 MB.' });
@@ -145,7 +149,8 @@ router.post('/students/:recordId/photo', async (req, res) => {
 });
 
 router.get('/students/:recordId/photo', async (req, res) => {
-  const record = await prisma.moduleRecord.findFirst({ where: { id: req.params.recordId, module: 'students' }, include: { photo: true } });
+  const schoolWhere = await moduleSchoolWhere(req.user, { id: req.params.recordId, module: 'students', deletedAt: null });
+  const record = await prisma.moduleRecord.findFirst({ where: schoolWhere, include: { photo: true } });
   if (!record?.photo) return res.status(404).json({ message: 'Student photo not found.' });
   if (req.user.role === 'STUDENT') {
     const link = await prisma.studentAccount.findUnique({ where: { userId: req.user.id } });
@@ -172,8 +177,8 @@ router.post('/students/import', async (req, res) => {
   if (rowErrors.length) return res.status(400).json({ message: rowErrors.slice(0, 12).join(' '), errors: rowErrors });
 
   const result = await prisma.$transaction(async (tx) => {
-    await lockAdmissionNumberSequence(tx);
-    const values = await getStudentAdmissionNumbers(tx);
+    await lockAdmissionNumberSequence(tx, schoolId);
+    const values = await getStudentAdmissionNumbers(tx, schoolId);
     const used = new Set(values.map(normalizeAdmissionNumber));
     const assigned = [];
     for (const record of prepared) {
@@ -199,11 +204,11 @@ router.get('/:module', async (req, res) => {
   if (!config) return res.status(404).json({ message: 'Unknown module.' });
   if (req.user.role === 'STUDENT') {
     const link = await prisma.studentAccount.findUnique({ where: { userId: req.user.id }, include: { record: true } });
-    if (!link) return res.status(403).json({ message: 'Your student account is not linked to a school record. Contact the school office.' });
+    if (!link || !link.record || link.record.deletedAt) return res.status(403).json({ message: 'Your student account is not linked to an active school record. Contact the school office.' });
     if (req.params.module === 'students') return res.json({ module: config, records: [link.record] });
     if (req.params.module === 'examinations') {
       const admissionNumber = normalizeAdmissionNumber(getAdmissionNumber(link.record.data));
-      const rows = await prisma.moduleRecord.findMany({ where: { module: 'examinations', deletedAt: null }, orderBy: { updatedAt: 'desc' }, take: 500 });
+      const rows = await prisma.moduleRecord.findMany({ where: { module: 'examinations', schoolId: link.record.schoolId, deletedAt: null }, orderBy: { updatedAt: 'desc' }, take: 500 });
       const records = rows.filter((row) => Object.entries(row.data || {}).some(([key, value]) => /student admission number|admission number/i.test(key) && normalizeAdmissionNumber(value) === admissionNumber));
       return res.json({ module: config, records });
     }
@@ -214,7 +219,10 @@ router.get('/:module', async (req, res) => {
   const rows = await prisma.moduleRecord.findMany({ where: schoolWhere, orderBy: { updatedAt: 'desc' }, take: req.params.module === 'students' ? 2000 : req.params.module === 'examinations' ? 500 : 200, ...(req.params.module === 'students' ? { include: { photo: { select: { updatedAt: true } } } } : {}) });
   let moduleConfig = config;
   if (req.params.module === 'examinations') {
-    const teachers = await prisma.user.findMany({ where: { role: 'TEACHER', isActive: true }, select: { name: true }, orderBy: { name: 'asc' }, take: 300 });
+    const teacherSchoolIds = req.user.role === 'DIRECTOR'
+      ? (await prisma.schoolLink.findMany({ where: { directorId: req.user.id }, select: { schoolId: true } })).map(link => link.schoolId)
+      : [req.user.schoolId].filter(Boolean);
+    const teachers = await prisma.user.findMany({ where: { schoolId: { in: teacherSchoolIds }, role: 'TEACHER', isActive: true }, select: { name: true }, orderBy: { name: 'asc' }, take: 300 });
     moduleConfig = { ...config, options: { ...config.options, 'Assigned teacher': teachers.map((teacher) => teacher.name) } };
   }
   res.json({ module: moduleConfig, records: rows });
@@ -227,7 +235,7 @@ router.post('/:module', async (req, res) => {
   const parsed = payloadSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'A title and record data are required.' });
   if(req.params.module==='payments'){
-    const data=parsed.data.data||{};const admission=String(data['Student admission number']||data['Admission number']||'').trim().toUpperCase();const students=await prisma.moduleRecord.findMany({where:{module:'students'},select:{id:true,data:true}});const student=students.find(item=>String(item.data?.['Admission number']||'').trim().toUpperCase()===admission);if(!student)return res.status(400).json({message:'Choose a student with a registered admission number.'});const method=normalizeChannel(data.Method||data['Payment method']);const reference=String(data['Transaction code']||data.Reference||data['Receipt number']||'').trim();const legacyIdempotency='legacy-'+createHash('sha256').update(JSON.stringify({userId:req.user.id,admission,method,amount:data['Amount (KES)']??data.Amount,reference,date:data.Date||'',title:parsed.data.title})).digest('hex');try{const result=await createStagedPayment({school:await ensureSchoolAndChart(),userId:req.user.id,recordTitle:parsed.data.title,input:{studentRecordId:student.id,channel:method,transactionCode:reference,amount:Number(data['Amount (KES)']??data.Amount??0),cashAmount:data['Cash amount']!==undefined?Number(data['Cash amount']):undefined,cashbook:'BANK',allocation:String(data['Fee type']||'TUITION').toUpperCase(),item:String(data['In-kind item']||'').toUpperCase().replace(/ /g,'_')||undefined,quantity:data.Quantity?Number(data.Quantity):undefined,unit:data.Unit,unitValue:data['Unit value (KES)']!==undefined?Number(data['Unit value (KES)']):undefined,deliveryReference:data['Delivery note reference'],explanation:data.Explanation||data['Payment explanation'],idempotencyKey:legacyIdempotency}});if(result.conflict)return res.status(409).json({message:'Payment collision detected. It was not posted; check Payment Verification and follow-up alerts.',payment:result.payment,concern:result.concern});const row=await prisma.moduleRecord.findUnique({where:{id:result.payment.paymentRecordId}});return res.status(result.idempotent?200:201).json({record:row,payment:result.payment,accounting:{posted:false,message:'Payment is staged and must be verified before it changes the ledger or student balance.'}});}catch(error){return res.status(error.status||400).json({message:error.message||'Payment could not be staged.'});}
+    const data=parsed.data.data||{};const school=await ensureSchoolAndChart(prisma,await resolveRequestSchool(req));const admission=String(data['Student admission number']||data['Admission number']||'').trim().toUpperCase();const students=await prisma.moduleRecord.findMany({where:{module:'students',schoolId:school.id,deletedAt:null},select:{id:true,data:true}});const student=students.find(item=>String(item.data?.['Admission number']||'').trim().toUpperCase()===admission);if(!student)return res.status(400).json({message:'Choose a student with a registered admission number.'});const method=normalizeChannel(data.Method||data['Payment method']);const reference=String(data['Transaction code']||data.Reference||data['Receipt number']||'').trim();const legacyIdempotency='legacy-'+createHash('sha256').update(JSON.stringify({userId:req.user.id,admission,method,amount:data['Amount (KES)']??data.Amount,reference,date:data.Date||'',title:parsed.data.title})).digest('hex');try{const result=await createStagedPayment({school,userId:req.user.id,recordTitle:parsed.data.title,input:{studentRecordId:student.id,channel:method,transactionCode:reference,amount:Number(data['Amount (KES)']??data.Amount??0),cashAmount:data['Cash amount']!==undefined?Number(data['Cash amount']):undefined,cashbook:'BANK',allocation:String(data['Fee type']||'TUITION').toUpperCase(),item:String(data['In-kind item']||'').toUpperCase().replace(/ /g,'_')||undefined,quantity:data.Quantity?Number(data.Quantity):undefined,unit:data.Unit,unitValue:data['Unit value (KES)']!==undefined?Number(data['Unit value (KES)']):undefined,deliveryReference:data['Delivery note reference'],explanation:data.Explanation||data['Payment explanation'],idempotencyKey:legacyIdempotency}});if(result.conflict)return res.status(409).json({message:'Payment collision detected. It was not posted; check Payment Verification and follow-up alerts.',payment:result.payment,concern:result.concern});const row=await prisma.moduleRecord.findFirst({where:{id:result.payment.paymentRecordId,schoolId:school.id}});return res.status(result.idempotent?200:201).json({record:row,payment:result.payment,accounting:{posted:false,message:'Payment is staged and must be verified before it changes the ledger or student balance.'}});}catch(error){return res.status(error.status||400).json({message:error.message||'Payment could not be staged.'});}
   }
   let row;
   if (req.params.module === 'students') {
@@ -235,9 +243,10 @@ router.post('/:module', async (req, res) => {
     const validationErrors = validateStudentData(studentData);
     if (validationErrors.length) return res.status(400).json({ message: validationErrors.join(' ') });
     const title = parsed.data.title.toUpperCase();
-    const result = await prisma.$transaction(async (tx) => {
-      await lockAdmissionNumberSequence(tx);
-      const values = await getStudentAdmissionNumbers(tx);
+  const schoolId = await resolveUserSchoolId(req.user);
+  const result = await prisma.$transaction(async (tx) => {
+    await lockAdmissionNumberSequence(tx, schoolId);
+    const values = await getStudentAdmissionNumbers(tx, schoolId);
       const data = { ...studentData };
       const submitted = getAdmissionNumber(data);
       const admissionNumber = submitted || nextAdmissionNumber(values);
@@ -245,7 +254,6 @@ router.post('/:module', async (req, res) => {
         return { duplicate: true, nextAdmissionNumber: nextAdmissionNumber(values) };
       }
       data[ADMISSION_NUMBER_FIELD] = admissionNumber;
-      const schoolId = await resolveUserSchoolId(req.user);
       const created = await tx.moduleRecord.create({ data: { module: req.params.module, title, data, createdById: req.user.id, schoolId } });
       await tx.auditLog.create({ data: { userId: req.user.id, action: 'CREATE', entity: req.params.module, entityId: created.id, details:{title:created.title,fields:Object.keys(created.data||{})} } });
       return { row: created };
@@ -289,8 +297,8 @@ router.patch('/:module/:id', async (req, res) => {
     if (validationErrors.length) return res.status(400).json({ message: validationErrors.join(' ') });
     const updateData = { ...parsed.data, ...(parsed.data.title ? { title: parsed.data.title.toUpperCase() } : {}), data: studentData };
     const result = await prisma.$transaction(async (tx) => {
-      await lockAdmissionNumberSequence(tx);
-      const values = await getStudentAdmissionNumbers(tx, existing.id);
+      await lockAdmissionNumberSequence(tx, existing.schoolId);
+      const values = await getStudentAdmissionNumbers(tx, existing.schoolId, existing.id);
       const proposed = getAdmissionNumber(studentData);
       const duplicate = proposed && values.some((value) => normalizeAdmissionNumber(value) === normalizeAdmissionNumber(proposed));
       if (duplicate) return { duplicate: true };
@@ -370,7 +378,8 @@ router.put('/drafts/:module', async (req, res) => {
   if (!parsed.success) return res.status(400).json({ message: 'A valid record draft is required.' });
   const recordId = parsed.data.recordId || null;
   if (recordId) {
-    const owned = await prisma.moduleRecord.findFirst({ where: { id: recordId, module: req.params.module, deletedAt: null } });
+    const ownedWhere = await moduleSchoolWhere(req.user, { id: recordId, module: req.params.module, deletedAt: null });
+    const owned = await prisma.moduleRecord.findFirst({ where: ownedWhere });
     if (!owned) return res.status(404).json({ message: 'The source record could not be found.' });
   }
   const existingDraft = await prisma.recordDraft.findFirst({

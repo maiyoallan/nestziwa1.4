@@ -13,7 +13,7 @@ async function concern({ prompt, userId, reason, title }) {
     createdById: userId
   } });
   await prisma.notification.createMany({ data: ['BURSAR','HEADTEACHER','SYSTEM_ADMIN','DIRECTOR'].map(targetRole => ({
-    targetRole, severity: 'HIGH', title, message: reason, entity: 'PaymentConcern', entityId: row.id
+    schoolId: prompt.schoolId, targetRole, severity: 'HIGH', title, message: reason, entity: 'PaymentConcern', entityId: row.id
   })) });
   await prisma.auditLog.create({ data: { userId, action: 'FLAG_GATEWAY_PAYMENT_CONCERN', entity: 'PaymentConcern', entityId: row.id } });
   return row;
@@ -106,7 +106,7 @@ export async function confirmGatewayPrompt({ promptId, providerReference, callba
         settledPaymentId: payment.id, confirmedAt: now, failureReason: null
       } });
       await tx.auditLog.create({ data: { userId: verifiedById, action: 'CONFIRM_GATEWAY_PAYMENT', entity: 'PaymentPrompt', entityId: prompt.id, details: { source, providerReference: ref, amount: amountValue, paymentId: payment.id, journalEntryId: journal.id } } });
-      await tx.notification.create({ data: { targetRole: 'BURSAR', severity: 'INFO', title: 'Payment confirmed', message: `${ref} confirmed KES ${amountValue.toFixed(2)} for ${payment.admissionNumber} and was posted to the ledger.`, entity: 'PaymentTransaction', entityId: payment.id, resolvedAt: now } });
+      await tx.notification.create({ data: { schoolId: prompt.schoolId, targetRole: 'BURSAR', severity: 'INFO', title: 'Payment confirmed', message: `${ref} confirmed KES ${amountValue.toFixed(2)} for ${payment.admissionNumber} and was posted to the ledger.`, entity: 'PaymentTransaction', entityId: payment.id, resolvedAt: now } });
       return { prompt: savedPrompt, payment: { ...payment, journalEntryId: journal.id }, journal, idempotent: false };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   } catch (error) {

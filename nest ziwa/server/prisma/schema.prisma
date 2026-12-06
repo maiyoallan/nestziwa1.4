@@ -391,6 +391,8 @@ model SchoolAsset {
 }
 model AuditLog {
   id        String   @id @default(cuid())
+  schoolId  String?
+  school    School?  @relation("AuditSchool", fields: [schoolId], references: [id], onDelete: SetNull)
   userId    String?
   user      User? @relation(fields: [userId], references: [id])
   action    String
@@ -399,6 +401,7 @@ model AuditLog {
   details   Json?
   ipAddress String?
   createdAt DateTime @default(now())
+  @@index([schoolId, createdAt])
 }
 
 model AuthSession {
@@ -512,6 +515,8 @@ model School {
   users User[] @relation("UserSchool")
   moduleRecords ModuleRecord[] @relation("ModuleSchool")
   importBatches ImportBatch[] @relation("ImportSchool")
+  auditLogs AuditLog[] @relation("AuditSchool")
+  notifications Notification[] @relation("NotificationSchool")
 }
 model SchoolLink {
   id String @id @default(cuid())
@@ -623,6 +628,8 @@ model BankTransaction {
 }
 model Notification {
   id String @id @default(cuid())
+  schoolId String?
+  school School? @relation("NotificationSchool", fields: [schoolId], references: [id], onDelete: SetNull)
   targetRole String @default("ALL")
   severity String @default("INFO")
   title String
@@ -632,6 +639,7 @@ model Notification {
   resolvedAt DateTime?
   createdAt DateTime @default(now())
   @@index([targetRole, resolvedAt, createdAt])
+  @@index([schoolId, targetRole, resolvedAt, createdAt])
 }
 
 model PaymentTransaction {
