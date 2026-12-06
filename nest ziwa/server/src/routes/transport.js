@@ -15,6 +15,7 @@ function authorize(req, res, write=false) {
 async function schoolFor(req) {
   return resolveRequestSchool(req);
 }
+const routeForSchool = (schoolId, routeId) => ({ id: routeId, isActive: true, OR: [{ schoolId }, { schoolId: null }] });
 
 router.get('/students', async (req, res) => {
   if (!authorize(req)) return;
@@ -30,7 +31,7 @@ router.get('/', async (req, res) => {
   try {
     const school = await schoolFor(req);
     const [routes, vehicles, assignments] = await Promise.all([
-      prisma.transportRoute.findMany({ where: { isActive: true }, orderBy: { name: 'asc' } }),
+      prisma.transportRoute.findMany({ where: { OR: [{ schoolId: school.id }, { schoolId: null }], isActive: true }, orderBy: { name: 'asc' } }),
       prisma.vehicle.findMany({ where: { OR: [{ schoolId: school.id }, { schoolId: null }] }, include: { route: true }, orderBy: [{ name: 'asc' }, { registrationNo: 'asc' }] }),
       prisma.transportAssignment.findMany({ where: { schoolId: school.id }, include: { studentRecord: { select: { id: true, title: true, data: true } }, vehicle: { include: { route: true } }, route: true }, orderBy: { assignedAt: 'desc' }, take: 1000 })
     ]);
@@ -43,8 +44,9 @@ router.post('/routes', async (req, res) => {
   const parsed = z.object({ name: z.string().trim().min(2).max(100), description: z.string().trim().max(250).optional(), fee: z.number().nonnegative().optional() }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Enter a route name and optional fee.' });
   try {
+    const school = await schoolFor(req);
     const route = await prisma.$transaction(async (tx) => {
-      const saved = await tx.transportRoute.create({ data: { name: parsed.data.name.toUpperCase(), description: parsed.data.description || null, fee: parsed.data.fee === undefined ? null : new Prisma.Decimal(parsed.data.fee) } });
+      const saved = await tx.transportRoute.create({ data: { schoolId: school.id, name: parsed.data.name.toUpperCase(), description: parsed.data.description || null, fee: parsed.data.fee === undefined ? null : new Prisma.Decimal(parsed.data.fee) } });
       await tx.auditLog.create({ data: { userId: req.user.id, action: 'CREATE_TRANSPORT_ROUTE', entity: 'TransportRoute', entityId: saved.id } });
       return saved;
     });
@@ -58,7 +60,7 @@ router.post('/vehicles', async (req, res) => {
   if (!parsed.success) return res.status(400).json({ message: 'Enter vehicle name, registration, class, and optional capacity/route.' });
   try {
     const school = await schoolFor(req);
-    if (parsed.data.routeId && !await prisma.transportRoute.findUnique({ where: { id: parsed.data.routeId } })) return res.status(400).json({ message: 'Choose a valid transport route.' });
+    if (parsed.data.routeId && !await prisma.transportRoute.findFirst({ where: routeForSchool(school.id, parsed.data.routeId) })) return res.status(400).json({ message: 'Choose a valid transport route for this school.' });
     const vehicle = await prisma.$transaction(async (tx) => {
       const saved = await tx.vehicle.create({ data: { schoolId: school.id, name: parsed.data.name.toUpperCase(), registrationNo: parsed.data.registrationNo.toUpperCase(), make: parsed.data.make || null, vehicleClass: parsed.data.vehicleClass, capacity: parsed.data.capacity || null, routeId: parsed.data.routeId || null } });
       await tx.auditLog.create({ data: { userId: req.user.id, action: 'CREATE_TRANSPORT_VEHICLE', entity: 'Vehicle', entityId: saved.id, details: { name: saved.name, vehicleClass: saved.vehicleClass } } });
@@ -80,7 +82,7 @@ router.post('/assignments', async (req, res) => {
     ]);
     if (!student) return res.status(404).json({ message: 'Student not found.' });
     if (!vehicle) return res.status(404).json({ message: 'Vehicle not found for this school.' });
-    if (parsed.data.routeId && !await prisma.transportRoute.findUnique({ where: { id: parsed.data.routeId } })) return res.status(400).json({ message: 'Choose a valid route.' });
+    if (parsed.data.routeId && !await prisma.transportRoute.findFirst({ where: routeForSchool(school.id, parsed.data.routeId) })) return res.status(400).json({ message: 'Choose a valid route for this school.' });
     const admissionNumber = String(student.data?.['Admission number'] || '').trim().toUpperCase();
     if (!admissionNumber) return res.status(400).json({ message: 'Student is missing an admission number.' });
     const assignment = await prisma.$transaction(async tx => {
@@ -90,10 +92,12 @@ router.post('/assignments', async (req, res) => {
         const occupants = await tx.transportAssignment.count({ where: { schoolId: school.id, vehicleId: vehicle.id, status: 'ACTIVE' } });
         if (occupants >= vehicle.capacity) throw Object.assign(new Error(`${vehicle.name || vehicle.registrationNo} has reached its ${vehicle.capacity}-student capacity.`), { status: 409 });
       }
-      const route = parsed.data.routeId ? await tx.transportRoute.findUnique({ where: { id: parsed.data.routeId } }) : null;
+      const effectiveRouteId = parsed.data.routeId || vehicle.routeId;
+      const route = effectiveRouteId ? await tx.transportRoute.findFirst({ where: routeForSchool(school.id, effectiveRouteId) }) : null;
+      if (effectiveRouteId && !route) throw Object.assign(new Error('The vehicle route is not available to this school.'), { status: 409 });
       const fare = parsed.data.feeAmount ?? Number(route?.fee || 0);
       const saved = await tx.transportAssignment.create({ data: {
-        schoolId: school.id, studentRecordId: student.id, vehicleId: vehicle.id, routeId: parsed.data.routeId || vehicle.routeId || null,
+        schoolId: school.id, studentRecordId: student.id, vehicleId: vehicle.id, routeId: effectiveRouteId || null,
         assignedById: req.user.id, feeAmount: new Prisma.Decimal(fare), billingCycle: parsed.data.billingCycle,
         activeKey: `student:${student.id}`
       }, include: { studentRecord: { select: { id: true, title: true, data: true } }, vehicle: true, route: true } });

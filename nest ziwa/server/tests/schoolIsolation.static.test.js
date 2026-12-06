@@ -237,3 +237,16 @@ test('student admission options are sourced from the active school class registe
   assert.match(records, /sameClassRegisterKey/);
   assert.match(modules, /classes: \{[^\n]*fields: \['Class name','Section','Stream','Academic year','Status'\]/);
 });
+
+test('new transport routes are school-owned and route references are checked against the selected school', async () => {
+  const schema = await readFile(path.resolve(here, '..', 'prisma', 'schema.prisma'), 'utf8');
+  const migration = await readFile(path.resolve(here, '..', 'prisma', 'migrations', '20261206180000_school_scoped_transport_routes', 'migration.sql'), 'utf8');
+  const transport = await source('routes/transport.js');
+  assert.match(schema, /model TransportRoute \{[\s\S]*?schoolId\s+String\?[\s\S]*?school\s+School\?/);
+  assert.match(schema, /transportRoutes TransportRoute\[\]/);
+  assert.match(migration, /ADD COLUMN "schoolId" TEXT/);
+  assert.match(transport, /where: \{ OR: \[\{ schoolId: school\.id \}, \{ schoolId: null \}\], isActive: true \}/);
+  assert.match(transport, /schoolId: school\.id, name: parsed\.data\.name\.toUpperCase\(\)/);
+  assert.match(transport, /routeForSchool\(school\.id, parsed\.data\.routeId\)/);
+  assert.match(transport, /The vehicle route is not available to this school/);
+});

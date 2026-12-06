@@ -266,12 +266,15 @@ model Vehicle {
 }
 model TransportRoute {
   id          String @id @default(cuid())
+  schoolId    String?
   name        String
   description String?
   fee         Decimal? @db.Decimal(12,2)
   isActive    Boolean @default(true)
+  school      School? @relation(fields: [schoolId], references: [id], onDelete: SetNull)
   vehicles    Vehicle[]
   assignments TransportAssignment[]
+  @@index([schoolId, isActive, name])
 }
 model Announcement {
   id          String @id @default(cuid())
@@ -518,6 +521,7 @@ model School {
   paymentPrompts PaymentPrompt[]
   salaryRuns SalaryRun[]
   transportAssignments TransportAssignment[]
+  transportRoutes TransportRoute[]
   vehicles Vehicle[]
   users User[] @relation("UserSchool")
   moduleRecords ModuleRecord[] @relation("ModuleSchool")
