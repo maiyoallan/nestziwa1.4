@@ -162,6 +162,16 @@ test('verified in-kind contributions create a linked school stock receipt', asyn
   assert.match(payments, /action:'VERIFY_STUDENT_PAYMENT'/);
 });
 
+test('inventory restore is school-scoped and reconciles balance from the immutable movement ledger', async () => {
+  const inventory = await source('routes/inventory.js');
+  const client = await readFile(path.resolve(here, '..', '..', 'client', 'src', 'InventoryWorkbench.jsx'), 'utf8');
+  assert.match(inventory, /router\.get\('\/archived'/);
+  assert.match(inventory, /WHERE "id" = \$\{req\.params\.itemId\} AND "schoolId" = \$\{school\.id\} AND "archivedAt" IS NOT NULL FOR UPDATE/);
+  assert.match(inventory, /tx\.stockMovement\.findMany\(\{ where: \{ schoolId: school\.id, itemId: item\.id \}/);
+  assert.match(inventory, /action: 'RESTORE_STOCK_ITEM'/);
+  assert.match(client, /Restore & reconcile/);
+});
+
 test('MFA recovery routes consume hashed codes once and admin reset revokes sessions', async () => {
   const auth = await source('routes/auth.js');
   const users = await source('routes/users.js');

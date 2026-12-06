@@ -7,6 +7,8 @@ const blankPurchaseReceipt = { procurementRecordId: '', itemId: '', quantity: ''
 
 export default function InventoryWorkbench({ request, user }) {
   const [items, setItems] = useState([]);
+  const [archivedItems, setArchivedItems] = useState([]);
+  const [restoreReasons, setRestoreReasons] = useState({});
   const [legacyRecords, setLegacyRecords] = useState([]);
   const [purchaseOrders, setPurchaseOrders] = useState([]);
   const [school, setSchool] = useState(null);
@@ -27,11 +29,13 @@ export default function InventoryWorkbench({ request, user }) {
     setError('');
     try {
       const result = await requestRef.current('/inventory');
-      const [legacy, procurement] = await Promise.all([
+      const [legacy, procurement, archived] = await Promise.all([
         ['SYSTEM_OWNER', 'SYSTEM_ADMIN', 'HEADTEACHER', 'STOREKEEPER'].includes(userRef.current?.role) ? requestRef.current('/records/inventory') : Promise.resolve({ records: [] }),
         requestRef.current('/records/procurement'),
+        requestRef.current('/inventory/archived'),
       ]);
       setItems(result.items || []);
+      setArchivedItems(archived.items || []);
       setLegacyRecords(legacy.records || []);
       setPurchaseOrders(procurement.records || []);
       setSchool(result.school || null);
@@ -68,6 +72,18 @@ export default function InventoryWorkbench({ request, user }) {
     } catch (err) { setError(err.message || 'The procurement receipt could not be recorded.'); }
     finally { setBusy(false); }
   }
+  async function restoreItem(itemId) {
+    const reason = String(restoreReasons[itemId] || '').trim();
+    if (reason.length < 3) { setError('Enter a restore reason with at least three characters.'); return; }
+    setBusy(true); setError(''); setMessage('');
+    try {
+      await request(`/inventory/items/${encodeURIComponent(itemId)}/restore`, { method: 'POST', body: JSON.stringify({ reason }) });
+      setRestoreReasons(current => ({ ...current, [itemId]: '' }));
+      setMessage('Inventory item restored. Its balance was reconciled from the movement ledger.');
+      await load();
+    } catch (err) { setError(err.message || 'The inventory item could not be restored.'); }
+    finally { setBusy(false); }
+  }
   function selectPurchaseOrder(recordId) {
     const order = receivableOrders.find(record => record.id === recordId);
     const itemName = String(order?.data?.Item || '').trim().toUpperCase();
@@ -84,5 +100,6 @@ export default function InventoryWorkbench({ request, user }) {
     <section className="inventory-card inventory-detail">{currentItem?<><header><div><h2>{currentItem.name}</h2><small>{currentItem.itemCode} · {currentItem.category} · reorder at {currentItem.reorderLevel} {currentItem.unit}</small></div><span className="inventory-balance">{currentItem.currentQuantity} <small>{currentItem.unit}</small></span></header>{canWrite&&<form className="inventory-movement-form" onSubmit={saveMovement}><h3><ClipboardList size={16}/> Record stock movement</h3><div className="inventory-movement-fields"><label>Movement<select value={movementForm.movementType} onChange={event=>updateMovementType(event.target.value)}><option value="RECEIPT">Receipt</option><option value="ISSUE">Issue</option><option value="ADJUSTMENT">Adjustment</option></select></label><label>Direction<select disabled={movementForm.movementType!=='ADJUSTMENT'} value={movementForm.direction} onChange={event=>setMovementForm(current=>({...current,direction:event.target.value}))}><option value="IN">Increase stock</option><option value="OUT">Decrease stock</option></select></label><label>Quantity<input required type="number" min="0.001" step="0.001" value={movementForm.quantity} onChange={event=>setMovementForm(current=>({...current,quantity:event.target.value}))}/></label><label>Reference<input required maxLength="80" value={movementForm.referenceCode} onChange={event=>setMovementForm(current=>({...current,referenceCode:event.target.value}))} placeholder="Delivery note / issue ref"/></label><label className="inventory-note">Note<input maxLength="500" value={movementForm.note} onChange={event=>setMovementForm(current=>({...current,note:event.target.value}))} placeholder="Optional explanation"/></label></div><button className="primary-btn" disabled={busy}>{busy?'Saving...':'Record movement'}</button></form>}<div className="inventory-history"><h3>Recent movement history</h3>{currentItem.movements?.length?<div className="inventory-history-list">{currentItem.movements.map(row=><article key={row.id}><span className={`movement-icon ${row.direction==='IN'?'in':'out'}`}>{row.direction==='IN'?<TrendingUp size={15}/>:<TrendingDown size={15}/>}</span><span className="movement-copy"><b>{row.movementType} · {row.referenceCode}</b><small>{new Date(row.createdAt).toLocaleString()} · {row.recordedBy?.name||'School staff'}</small>{row.note&&<small>{row.note}</small>}</span><strong className={row.direction==='IN'?'positive':'negative'}>{row.direction==='IN'?'+':'−'}{row.quantity} {currentItem.unit}</strong></article>)}</div>:<div className="empty">No stock movements have been recorded.</div>}</div></>:<div className="empty"><ClipboardList size={30}/><b>Select a stock item</b><span>Its current balance and movement ledger will appear here.</span></div>}</section></div>
     {canWrite&&receivableOrders.length>0&&<details className="inventory-receive"><summary>Receive approved procurement ({receivableOrders.length} open)</summary><p>Receipts update the procurement total and stock balance in one transaction. Quantity cannot exceed the approved order.</p><form onSubmit={receivePurchase}><div className="inventory-movement-fields"><label>Purchase order<select required value={purchaseReceipt.procurementRecordId} onChange={event=>selectPurchaseOrder(event.target.value)}><option value="">Select an approved or ordered purchase</option>{receivableOrders.map(row=><option key={row.id} value={row.id}>{row.data?.Supplier||'Supplier'} · {row.data?.Item||row.title} · remaining {Math.max(0,Number(row.data?.Quantity||0)-Number(row.data?.['Received quantity']||0))}</option>)}</select></label><label>Matching stock item<select required value={purchaseReceipt.itemId} onChange={event=>setPurchaseReceipt(current=>({...current,itemId:event.target.value}))}><option value="">Select matching inventory item</option>{items.map(item=><option key={item.id} value={item.id}>{item.itemCode} · {item.name}</option>)}</select></label><label>Received quantity<input required type="number" min="0.001" max={selectedOrder?Math.max(0,Number(selectedOrder.data?.Quantity||0)-Number(selectedOrder.data?.['Received quantity']||0)):undefined} step="0.001" value={purchaseReceipt.quantity} onChange={event=>setPurchaseReceipt(current=>({...current,quantity:event.target.value}))}/></label><label>Delivery reference<input required maxLength="80" value={purchaseReceipt.referenceCode} onChange={event=>setPurchaseReceipt(current=>({...current,referenceCode:event.target.value}))} placeholder="Delivery note / receipt ref"/></label><label className="inventory-note">Note<input maxLength="500" value={purchaseReceipt.note} onChange={event=>setPurchaseReceipt(current=>({...current,note:event.target.value}))} placeholder="Optional receiving note"/></label></div><button className="primary-btn" disabled={busy||!selectedOrder}>{busy?'Posting receipt...':'Post procurement receipt'}</button></form></details>}
     {legacyRecords.length>0&&<details className="inventory-legacy"><summary>Legacy inventory register ({legacyRecords.length})</summary><p>Earlier generic records remain unchanged. New stock activity is tracked in the permanent movement ledger above.</p><div className="inventory-legacy-table"><div className="inventory-legacy-row inventory-legacy-head"><b>Record</b><b>Code / category</b><b>Recorded quantity</b></div>{legacyRecords.map(row=><div className="inventory-legacy-row" key={row.id}><b>{row.data?.['Item name']||row.title}</b><span>{row.data?.['Item code']||'—'} · {row.data?.Category||'Uncategorised'}</span><span>{row.data?.Quantity||'—'} {row.data?.Unit||''}</span></div>)}</div></details>}
+    {archivedItems.length>0&&<details className="inventory-legacy"><summary>Archived stock items ({archivedItems.length})</summary><p>Restore recalculates each on-hand balance from its recorded movements and writes an audit event.</p><div className="inventory-legacy-table"><div className="inventory-legacy-row inventory-legacy-head"><b>Item</b><b>Archived</b><b>Balance / restore</b></div>{archivedItems.map(item=><div className="inventory-legacy-row" key={item.id}><b>{item.name}<small>{item.itemCode} · {item.category}</small></b><span>{item.archivedAt?new Date(item.archivedAt).toLocaleDateString():'—'}</span><span>{item.currentQuantity} {item.unit}{canWrite&&<><label className="inventory-restore-reason">Restore reason<input aria-label={`Restore reason for ${item.name}`} maxLength={240} value={restoreReasons[item.id]||''} onChange={event=>setRestoreReasons(current=>({...current,[item.id]:event.target.value}))}/></label><button type="button" className="secondary-btn" disabled={busy||String(restoreReasons[item.id]||'').trim().length<3} onClick={()=>restoreItem(item.id)}>Restore & reconcile</button></>}</span></div>)}</div></details>}
   </section>;
 }

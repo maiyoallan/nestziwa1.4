@@ -48,6 +48,13 @@ router.get('/', async (req, res) => {
   res.json({ school: { id: school.id, name: school.name }, items: items.map(item => ({ ...jsonItem(item), movements: item.movements.map(jsonMovement) })) });
 });
 
+router.get('/archived', async (req, res) => {
+  if (!requireRole(req, res, READ_ROLES)) return;
+  const school = await resolveRequestSchool(req);
+  const items = await prisma.stockItem.findMany({ where: { schoolId: school.id, archivedAt: { not: null } }, orderBy: { archivedAt: 'desc' } });
+  res.json({ items: items.map(jsonItem) });
+});
+
 router.post('/items', async (req, res) => {
   if (!requireRole(req, res, WRITE_ROLES)) return;
   const parsed = itemInput.safeParse(req.body);
@@ -172,6 +179,34 @@ router.post('/items/:itemId/archive', async (req, res) => {
   });
   if (!result) return res.status(404).json({ message: 'Active inventory item not found in this school.' });
   res.json({ item: jsonItem(result) });
+});
+
+router.post('/items/:itemId/restore', async (req, res) => {
+  if (!requireRole(req, res, WRITE_ROLES)) return;
+  const reason = z.string().trim().min(3).max(240).safeParse(req.body?.reason);
+  if (!reason.success) return res.status(400).json({ message: 'Provide a short reason for restoring this inventory item.' });
+  const school = await resolveRequestSchool(req);
+  try {
+    const result = await prisma.$transaction(async tx => {
+      const locked = await tx.$queryRaw`SELECT "id" FROM "StockItem" WHERE "id" = ${req.params.itemId} AND "schoolId" = ${school.id} AND "archivedAt" IS NOT NULL FOR UPDATE`;
+      if (!locked.length) return null;
+      const item = await tx.stockItem.findUnique({ where: { id: req.params.itemId } });
+      const collision = await tx.stockItem.findFirst({ where: { schoolId: school.id, archivedAt: null, id: { not: item.id }, name: { equals: item.name, mode: 'insensitive' }, unit: { equals: item.unit, mode: 'insensitive' } } });
+      if (collision) throw Object.assign(new Error(`An active ${collision.name} item already exists with unit ${collision.unit}.`), { status: 409 });
+      const movements = await tx.stockMovement.findMany({ where: { schoolId: school.id, itemId: item.id }, select: { direction: true, quantity: true } });
+      const balanceMilli = movements.reduce((total, movement) => total + (movement.direction === 'IN' ? 1 : -1) * Math.round(Number(movement.quantity) * 1000), 0);
+      if (balanceMilli < 0 || balanceMilli > 999999999999) throw Object.assign(new Error('The movement ledger does not produce a valid non-negative balance. Item remains archived for review.'), { status: 409 });
+      const updated = await tx.stockItem.update({ where: { id: item.id }, data: { archivedAt: null, currentQuantity: balanceMilli / 1000 } });
+      await tx.auditLog.create({ data: { schoolId: school.id, userId: req.user.id, action: 'RESTORE_STOCK_ITEM', entity: 'StockItem', entityId: item.id, details: { reason: reason.data, previousQuantity: Number(item.currentQuantity), ledgerQuantity: balanceMilli / 1000, movementCount: movements.length } } });
+      return updated;
+    }, { isolationLevel: 'Serializable' });
+    if (!result) return res.status(404).json({ message: 'Archived inventory item not found in this school.' });
+    res.json({ item: jsonItem(result) });
+  } catch (error) {
+    if (error.code === 'P2034') return res.status(409).json({ message: 'This inventory item changed concurrently. Reload and try again.' });
+    if (error.status) return res.status(error.status).json({ message: error.message });
+    throw error;
+  }
 });
 
 export default router;
