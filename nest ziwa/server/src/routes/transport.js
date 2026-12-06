@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../db.js';
 import { resolveRequestSchool } from '../utils/schoolScope.js';
+import { ensureSchoolAndChart, postBalancedEntry } from './accounting.js';
+import { duplicateTransportBillingStudents, transportBillingCandidates, transportBillingPreviewToken, transportBillingTotal, validateTransportPeriod } from '../utils/transportBilling.js';
 
 const router = Router();
 const readRoles = ['SYSTEM_ADMIN','HEADTEACHER','TRANSPORT_MANAGER','DRIVER','BURSAR','DIRECTOR'];
@@ -19,6 +21,21 @@ const routeForSchool = (schoolId, routeId) => ({ id: routeId, isActive: true, OR
 const assignmentSnapshot = row => ({ vehicleId: row.vehicleId, routeId: row.routeId, feeAmount: Number(row.feeAmount), billingCycle: row.billingCycle, status: row.status, assignedAt: row.assignedAt?.toISOString?.() || null, endedAt: row.endedAt?.toISOString?.() || null });
 const routeSnapshot = row => ({ name: row.name, description: row.description, fee: row.fee == null ? null : Number(row.fee), isActive: row.isActive });
 const vehicleSnapshot = row => ({ name: row.name, registrationNo: row.registrationNo, make: row.make, vehicleClass: row.vehicleClass, capacity: row.capacity, routeId: row.routeId, status: row.status });
+const billingInput = z.object({ schoolId: z.string().optional(), billingCycle: z.enum(['TERM','MONTH','YEAR']), periodKey: z.string().trim().min(4).max(40), periodStart: z.string().datetime(), periodEnd: z.string().datetime(), dueAt: z.string().datetime().nullable().optional() });
+
+async function transportBillingPreview(db, school, values) {
+  const start = new Date(values.periodStart), end = new Date(values.periodEnd);
+  const assignments = await db.transportAssignment.findMany({
+    where: { schoolId: school.id, billingCycle: values.billingCycle, status: { in: ['ACTIVE','ENDED'] }, assignedAt: { lte: start }, OR: [{ endedAt: null }, { endedAt: { gte: end } }], studentRecord: { deletedAt: null } },
+    include: { studentRecord: { select: { id: true, title: true, data: true } }, vehicle: { select: { id: true, name: true, registrationNo: true } }, route: { select: { id: true, name: true } } },
+  });
+  const alreadyBilledRows = await db.transportBilling.findMany({ where: { schoolId: school.id, periodKey: values.periodKey }, select: { assignmentId: true } });
+  const alreadyBilled = new Set(alreadyBilledRows.map(row => row.assignmentId));
+  const candidates = transportBillingCandidates(assignments, values.billingCycle, start, end, alreadyBilled);
+  if (duplicateTransportBillingStudents(candidates).length) throw Object.assign(new Error('More than one transport assignment covers a student for this period. Resolve the duplicate assignment before billing.'), { status: 409 });
+  const token = transportBillingPreviewToken({ schoolId: school.id, ...values }, candidates);
+  return { candidates, alreadyBilled, previewToken: token, totalAmount: transportBillingTotal(candidates) };
+}
 
 router.get('/students', async (req, res) => {
   if (!authorize(req)) return;
@@ -51,6 +68,76 @@ router.get('/assignments/:id/history', async (req, res) => {
     const history = await prisma.transportAssignmentHistory.findMany({ where: { schoolId: school.id, assignmentId: assignment.id }, include: { user: { select: { id: true, name: true, role: true } } }, orderBy: { createdAt: 'asc' } });
     res.json({ history });
   } catch (error) { res.status(error.status || 500).json({ message: error.message || 'Transport history could not be loaded.' }); }
+});
+
+router.get('/billing', async (req, res) => {
+  if (!authorize(req)) return;
+  try {
+    const school = await schoolFor(req);
+    const bills = await prisma.transportBilling.findMany({ where: { schoolId: school.id }, include: { assignment: { include: { vehicle: true, route: true } }, student: { select: { id: true, title: true, data: true } }, feeRecord: { select: { id: true, title: true, data: true } }, createdBy: { select: { id: true, name: true } } }, orderBy: { createdAt: 'desc' }, take: 1000 });
+    res.json({ bills: bills.map(row => ({ ...row, amount: Number(row.amount) })) });
+  } catch (error) { res.status(error.status || 500).json({ message: error.message || 'Transport billing history could not be loaded.' }); }
+});
+
+router.post('/billing/preview', async (req, res) => {
+  if (!authorize(req, res, true)) return;
+  const parsed = billingInput.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ message: 'Enter a cycle, period key, start date, end date, and optional due date.' });
+  const values = { ...parsed.data, dueAt: parsed.data.dueAt || null };
+  const periodError = validateTransportPeriod(values);
+  if (periodError) return res.status(400).json({ message: periodError });
+  try {
+    const school = await schoolFor(req), result = await transportBillingPreview(prisma, school, values);
+    res.json({ billingCycle: values.billingCycle, periodKey: values.periodKey, periodStart: values.periodStart, periodEnd: values.periodEnd, dueAt: values.dueAt, eligibleCount: result.candidates.length, alreadyBilledCount: result.alreadyBilled.size, totalAmount: result.totalAmount, previewToken: result.previewToken, assignments: result.candidates.map(row => ({ id: row.id, studentRecordId: row.studentRecordId, studentName: row.studentRecord.data?.['Full name'] || row.studentRecord.title, admissionNumber: row.studentRecord.data?.['Admission number'] || '', className: row.studentRecord.data?.Class || '', vehicle: row.vehicle.name || row.vehicle.registrationNo, route: row.route?.name || '', amount: Number(row.feeAmount) })) });
+  } catch (error) { res.status(error.status || 500).json({ message: error.message || 'Transport billing preview failed.' }); }
+});
+
+router.post('/billing/apply', async (req, res) => {
+  if (!authorize(req, res, true)) return;
+  const parsed = billingInput.extend({ previewToken: z.string().length(64) }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ message: 'Preview the transport billing period before posting it.' });
+  const { previewToken, ...values } = parsed.data;
+  values.dueAt ||= null;
+  const periodError = validateTransportPeriod(values);
+  if (periodError) return res.status(400).json({ message: periodError });
+  try {
+    const school = await schoolFor(req);
+    const result = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${school.id}), hashtext(${`transport-billing:${values.periodKey}`}))`;
+      const preview = await transportBillingPreview(tx, school, values);
+      if (!preview.candidates.length) throw Object.assign(new Error('No unbilled student assignments cover the full billing period.'), { status: 409 });
+      if (preview.previewToken !== previewToken) throw Object.assign(new Error('Assignments or fares changed after preview. Review a fresh transport billing preview.'), { status: 409 });
+      await ensureSchoolAndChart(tx, school);
+      const accounts = await tx.ledgerAccount.findMany({ where: { schoolId: school.id, code: { in: ['1100','4000'] }, active: true } });
+      const byCode = new Map(accounts.map(row => [row.code, row]));
+      if (!byCode.has('1100') || !byCode.has('4000')) throw Object.assign(new Error('Fees receivable and fee income accounts are required.'), { status: 400 });
+      const bills = [];
+      for (const assignment of preview.candidates) {
+        const studentData = assignment.studentRecord.data || {};
+        const admissionNumber = String(studentData['Admission number'] || '').trim().toUpperCase();
+        const studentName = String(studentData['Full name'] || assignment.studentRecord.title || admissionNumber).trim();
+        const amount = Number(assignment.feeAmount);
+        const title = `TRANSPORT ${values.periodKey} - ${studentName}`;
+        const feeRecord = await tx.moduleRecord.create({ data: { schoolId: school.id, createdById: req.user.id, module: 'fees', title, data: {
+          'Student admission number': admissionNumber, 'Student record ID': assignment.studentRecordId, 'Student name': studentName,
+          Class: String(studentData.Class || ''), Term: values.billingCycle === 'TERM' ? values.periodKey : '', 'Academic year': Number(values.periodKey.match(/\d{4}/)?.[0] || values.periodStart.slice(0,4)),
+          'Fee type': 'TRANSPORT', 'Amount (KES)': amount, 'Due date': values.dueAt || '', Status: 'UNPAID', Category: 'TRANSPORT',
+          'Billing cycle': values.billingCycle, 'Billing period': values.periodKey, 'Transport assignment ID': assignment.id, Vehicle: assignment.vehicle.name || assignment.vehicle.registrationNo, Route: assignment.route?.name || '',
+        } } });
+        const journalEntry = await postBalancedEntry(tx, { school, description: `Transport fee: ${title}`, sourceType: 'LEGACY_FEES', sourceId: feeRecord.id, createdById: req.user.id, transactionDate: new Date(), lines: [{ accountId: byCode.get('1100').id, debit: amount }, { accountId: byCode.get('4000').id, credit: amount }] });
+        const bill = await tx.transportBilling.create({ data: { schoolId: school.id, assignmentId: assignment.id, studentRecordId: assignment.studentRecordId, periodKey: values.periodKey, billingCycle: values.billingCycle, periodStart: new Date(values.periodStart), periodEnd: new Date(values.periodEnd), amount: new Prisma.Decimal(amount), dueAt: values.dueAt ? new Date(values.dueAt) : null, feeRecordId: feeRecord.id, journalEntryId: journalEntry.id, createdById: req.user.id } });
+        await tx.auditLog.create({ data: { schoolId: school.id, userId: req.user.id, action: 'BILL_TRANSPORT_ASSIGNMENT', entity: 'TransportBilling', entityId: bill.id, details: { assignmentId: assignment.id, studentRecordId: assignment.studentRecordId, feeRecordId: feeRecord.id, journalEntryId: journalEntry.id, periodKey: values.periodKey, amount } } });
+        bills.push(bill.id);
+      }
+      const totalAmount = transportBillingTotal(preview.candidates);
+      await tx.auditLog.create({ data: { schoolId: school.id, userId: req.user.id, action: 'APPLY_TRANSPORT_BILLING_PERIOD', entity: 'TransportBilling', details: { periodKey: values.periodKey, billingCycle: values.billingCycle, billCount: bills.length, totalAmount } } });
+      return { billCount: bills.length, totalAmount };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 120000 });
+    res.json({ ...result, message: `Posted ${result.billCount} transport charges for ${values.periodKey}.` });
+  } catch (error) {
+    if (error.code === 'P2002') return res.status(409).json({ message: 'A transport charge already exists for an assignment in this period.' });
+    res.status(error.status || (error.code === 'P2034' ? 409 : 500)).json({ message: error.status ? error.message : error.code === 'P2034' ? 'Another billing run changed these assignments. Preview again.' : 'Transport billing failed. No charges were saved.' });
+  }
 });
 
 router.post('/routes', async (req, res) => {
@@ -205,7 +292,7 @@ router.post('/assignments/:id/end', async (req, res) => {
       if (assignment.status !== 'ACTIVE') throw Object.assign(new Error('This transport assignment has already ended.'), { status: 409 });
       const saved = await tx.transportAssignment.update({ where: { id: assignment.id }, data: { status: 'ENDED', endedAt: new Date(), activeKey: null } });
       await tx.transportAssignmentHistory.create({ data: { schoolId: school.id, assignmentId: assignment.id, userId: req.user.id, action: 'ENDED', before: assignmentSnapshot(assignment), after: assignmentSnapshot(saved), reason: parsed.data.reason || null } });
-      await tx.auditLog.create({ data: { userId: req.user.id, action: 'END_STUDENT_TRANSPORT', entity: 'TransportAssignment', entityId: assignment.id, details: { reason: parsed.data.reason || null } } });
+      await tx.auditLog.create({ data: { schoolId: school.id, userId: req.user.id, action: 'END_STUDENT_TRANSPORT', entity: 'TransportAssignment', entityId: assignment.id, details: { reason: parsed.data.reason || null } } });
       return saved;
     });
     res.json({ assignment: updated });

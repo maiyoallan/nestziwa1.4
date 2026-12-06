@@ -97,6 +97,7 @@ model User {
   changedTransportAssignments TransportAssignmentHistory[]
   changedTransportRoutes TransportRouteHistory[]
   changedTransportVehicles TransportVehicleHistory[]
+  createdTransportBills TransportBilling[]
 }
 model Student {
   id            String   @id @default(cuid())
@@ -362,6 +363,8 @@ model ModuleRecord {
   procurementMovements StockMovement[] @relation("ProcurementStockMovements")
   feeScheduleCharges FeeScheduleCharge[] @relation("FeeScheduleStudent")
   scheduledFeeRecords FeeScheduleCharge[] @relation("FeeScheduleChargeRecord")
+  transportBillsAsStudent TransportBilling[] @relation("TransportBillStudent")
+  transportBillRecords TransportBilling[] @relation("TransportBillRecord")
   @@unique([schoolId, id])
   @@index([module, createdAt])
 }
@@ -616,6 +619,7 @@ model School {
   transportAssignmentHistory TransportAssignmentHistory[]
   transportRouteHistory TransportRouteHistory[]
   transportVehicleHistory TransportVehicleHistory[]
+  transportBills TransportBilling[]
 }
 
 model StockItem {
@@ -768,7 +772,9 @@ model JournalEntry {
   bankTransaction BankTransaction?
   paymentTransaction PaymentTransaction?
   salaryRun SalaryRun?
+  transportBilling TransportBilling?
   @@unique([schoolId, entryNumber])
+  @@unique([schoolId, id])
   @@unique([sourceType, sourceId])
   @@index([schoolId, transactionDate])
 }
@@ -1025,6 +1031,7 @@ model TransportAssignment {
   route TransportRoute? @relation(fields: [routeId], references: [id], onDelete: SetNull)
   assignedBy User @relation("TransportAssignmentCreator", fields: [assignedById], references: [id], onDelete: Restrict)
   history TransportAssignmentHistory[]
+  bills TransportBilling[]
   @@unique([schoolId, id])
   @@index([schoolId, status, vehicleId])
   @@index([studentRecordId, status])
@@ -1044,6 +1051,33 @@ model TransportAssignmentHistory {
   assignment TransportAssignment @relation(fields: [schoolId, assignmentId], references: [schoolId, id], onDelete: Restrict)
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
   @@index([schoolId, assignmentId, createdAt])
+}
+
+model TransportBilling {
+  id String @id @default(cuid())
+  schoolId String
+  assignmentId String
+  studentRecordId String
+  periodKey String
+  billingCycle String
+  periodStart DateTime
+  periodEnd DateTime
+  amount Decimal @db.Decimal(14,2)
+  dueAt DateTime?
+  feeRecordId String @unique
+  journalEntryId String
+  createdById String
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  assignment TransportAssignment @relation(fields: [schoolId, assignmentId], references: [schoolId, id], onDelete: Restrict)
+  student ModuleRecord @relation("TransportBillStudent", fields: [schoolId, studentRecordId], references: [schoolId, id], onDelete: Restrict)
+  feeRecord ModuleRecord @relation("TransportBillRecord", fields: [schoolId, feeRecordId], references: [schoolId, id], onDelete: Restrict)
+  journalEntry JournalEntry @relation(fields: [schoolId, journalEntryId], references: [schoolId, id], onDelete: Restrict)
+  createdBy User @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  @@unique([schoolId, assignmentId, periodKey])
+  @@unique([schoolId, journalEntryId])
+  @@index([schoolId, periodKey, billingCycle])
+  @@index([studentRecordId, periodStart])
 }
 
 model TransportRouteHistory {
