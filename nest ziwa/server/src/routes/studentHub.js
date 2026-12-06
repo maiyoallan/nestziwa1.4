@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { isCurrentAcademicRecord } from '../utils/historicalRecords.js';
 import { moduleSchoolWhere, resolveRequestSchool } from '../utils/schoolScope.js';
 import { teacherCanReadStudent } from '../utils/academicScope.js';
+import { addFeeLedgerRow, emptyFeeBuckets } from '../utils/feeAllocation.js';
 
 const router = Router();
 const admissionOf = record => String(record?.data?.['Admission number'] || '').trim().toUpperCase();
@@ -49,28 +50,18 @@ async function financialSummary(record, schoolId) {
     prisma.inKindMovement.findMany({ where: { schoolId, admissionNumber } }),
     prisma.transportAssignment.findMany({ where: { schoolId, studentRecordId: record.id }, include: { vehicle: { include: { route: true } }, route: true }, orderBy: { assignedAt: 'desc' } })
   ]);
-  let fees = 0, paid = 0, transportFees = 0, transportPaid = 0;
+  const allocationBalances = emptyFeeBuckets();
   for (const row of rows) {
     const data = row.data || {};
     if (!isCurrentAcademicRecord(data)) continue;
     const currentAdmission = String(data['Student admission number'] || data['Admission number'] || '').trim().toUpperCase();
     if (currentAdmission !== admissionNumber) continue;
-    const amount = Number(data['Amount (KES)'] ?? data.Amount ?? 0);
-    if (!Number.isFinite(amount)) continue;
-    const isTransport = `${row.title} ${data.Category || ''} ${data['Fee type'] || ''}`.toUpperCase().includes('TRANSPORT');
-    if (row.module === 'fees' && !['CANCELLED','WAIVED','REJECTED'].includes(String(data.Status || '').toUpperCase())) {
-      fees += amount;
-      if (isTransport) transportFees += amount;
-    }
-    if (row.module === 'payments') {
-      const verification = String(data['Verification status'] || '').toUpperCase();
-      const status = String(data.Status || '').toUpperCase();
-      if ((verification && verification !== 'VERIFIED_BALANCED') || ['CANCELLED','VOID','REVERSED','REJECTED'].includes(status)) continue;
-      paid += amount;
-      if (isTransport) transportPaid += amount;
-    }
+    addFeeLedgerRow(allocationBalances, row);
   }
-  if (transportFees === 0) { transportFees = assignments.filter(assignment => assignment.status === 'ACTIVE').reduce((sum, assignment) => sum + Number(assignment.feeAmount), 0); fees += transportFees; }
+  if (allocationBalances.TRANSPORT.fees === 0) allocationBalances.TRANSPORT.fees = assignments.filter(assignment => assignment.status === 'ACTIVE').reduce((sum, assignment) => sum + Number(assignment.feeAmount), 0);
+  const fees = Object.values(allocationBalances).reduce((sum, bucket) => sum + bucket.fees, 0);
+  const paid = Object.values(allocationBalances).reduce((sum, bucket) => sum + bucket.paid, 0);
+  const { fees: transportFees, paid: transportPaid } = allocationBalances.TRANSPORT;
   const itemBalances = ['MAIZE','BEANS','MILLET','REAM_PAPER'].map(item => {
     const itemPledges = pledges.filter(row => row.item === item);
     const itemMovements = movements.filter(row => row.item === item);
@@ -84,6 +75,7 @@ async function financialSummary(record, schoolId) {
   return {
     fees, paid, balance: fees - paid,
     transportFees, transportPaid, transportBalance: transportFees - transportPaid,
+    allocationBalances: Object.fromEntries(Object.entries(allocationBalances).map(([allocation, values]) => [allocation, { ...values, balance: values.fees - values.paid }])),
     itemBalances, transportAssignments: assignments
   };
 }
