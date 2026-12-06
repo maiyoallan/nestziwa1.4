@@ -66,6 +66,8 @@ model User {
   updatedAt    DateTime @updatedAt
   createdRecords ModuleRecord[] @relation("RecordCreator")
   auditLogs    AuditLog[]
+  uploadedStudentDocuments StudentDocumentFile[] @relation("StudentDocumentUploader")
+  reviewedStudentDocuments StudentDocumentFile[] @relation("StudentDocumentReviewer")
   studentAccount StudentAccount?
   uploadedAssets SchoolAsset[]
   mustChangePassword Boolean @default(false)
@@ -300,6 +302,7 @@ model ModuleRecord {
   deleteReason String?
   studentAccount StudentAccount?
   photo StudentPhoto?
+  documents StudentDocumentFile[] @relation("StudentDocumentRecord")
   feePayments PaymentTransaction[] @relation("PaymentStudent")
   verifiedPaymentRecord PaymentTransaction? @relation("PaymentRecord")
   inKindPledges InKindPledge[]
@@ -313,6 +316,7 @@ model ModuleRecord {
   drafts RecordDraft[] @relation("ModuleRecordDraft")
   attendanceEntries SchoolAttendance[] @relation("AttendanceStudent")
   procurementMovements StockMovement[] @relation("ProcurementStockMovements")
+  @@unique([schoolId, id])
   @@index([module, createdAt])
 }
 model ImportBatch {
@@ -388,6 +392,33 @@ model StudentPhoto {
   data Bytes
   updatedAt DateTime @updatedAt
   record ModuleRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+}
+model StudentDocumentFile {
+  id String @id @default(cuid())
+  schoolId String
+  relatedRecordId String
+  documentGroupId String
+  version Int
+  category String
+  fileName String
+  mimeType String
+  sizeBytes Int
+  sha256 String
+  data Bytes
+  status String @default("PENDING_REVIEW")
+  reviewNote String?
+  uploadedById String
+  reviewedById String?
+  createdAt DateTime @default(now())
+  reviewedAt DateTime?
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  relatedRecord ModuleRecord @relation("StudentDocumentRecord", fields: [schoolId, relatedRecordId], references: [schoolId, id], onDelete: Restrict)
+  uploadedBy User @relation("StudentDocumentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  reviewedBy User? @relation("StudentDocumentReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+  @@unique([schoolId, documentGroupId, version])
+  @@index([schoolId, relatedRecordId, category, createdAt])
+  @@index([schoolId, documentGroupId, version])
+  @@index([schoolId, status, createdAt])
 }
 model SchoolAsset {
   id String @id @default(cuid())
@@ -522,6 +553,7 @@ model School {
   salaryRuns SalaryRun[]
   transportAssignments TransportAssignment[]
   transportRoutes TransportRoute[]
+  studentDocuments StudentDocumentFile[]
   vehicles Vehicle[]
   users User[] @relation("UserSchool")
   moduleRecords ModuleRecord[] @relation("ModuleSchool")

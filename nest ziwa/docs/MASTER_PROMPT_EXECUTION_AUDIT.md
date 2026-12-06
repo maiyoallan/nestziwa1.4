@@ -35,7 +35,7 @@ This report records the current source state and distinguishes implemented sourc
 | Staff and teacher records | HR is a generic register and payroll batches reference generic HR records. New staff entries now receive a school-sequenced staff number, and manually entered numbers are checked against active and archived records under a per-school lock. The normalized `Staff` model is disconnected; assignments, qualifications, employment workflows, and consistent cross-module references are incomplete. | PARTIAL |
 | Password reset | Hashed, expiring, single-use account tokens, generic request responses, rate limits, session revocation, and explicit mail configuration failure handling exist. A prior report records an unresolved integration-test replay 404/400 mismatch that still needs a database-backed reproduction. | SOURCE IMPLEMENTED; INTEGRATION UNVERIFIED |
 | Privileged MFA recovery | MFA enrollment now issues ten random recovery codes whose SHA-256 hashes are stored; login consumes each code once under a database row lock. Users can regenerate codes with their current TOTP, and administrators can reset another user's MFA with scoped authorization, rate limits, session revocation, and audit logging. | SOURCE IMPLEMENTED; DB INTEGRATION UNVERIFIED |
-| Documents/imports/exports | Excel upload preview/matching/merge/forwarding and several PDF/Word/Excel/HTML exports exist. `documents` is currently a metadata register; secure per-student file storage, versioning, previews, OCR review, antivirus quarantine, and several requested reports are missing. | PARTIAL |
+| Documents/imports/exports | Excel upload preview/matching/merge/forwarding and several PDF/Word/Excel/HTML exports exist. Student and staff attachments now use school-scoped Postgres storage with file signature/size checks, version groups, a quarantined review state, reviewer separation, audit events, and image/PDF preview. Linked parent/student portals can retrieve only approved files for the linked student. No antivirus scanner or OCR service is integrated, and the broader report catalogue remains incomplete. | PARTIAL; database workflow unverified |
 | Financial accountability | Managed payment verification, journal posting/reversal, unique idempotency keys, bank review, and school-level ledgers exist. Some legacy financial ModuleRecords remain alongside dedicated payment/journal models; reconciliation and allocation edge cases need DB integration tests. | PARTIAL |
 | Roles and permissions | Role/module rules and route checks exist. Teachers are now limited to assigned class/subject data for student/profile, attendance, and results. The API does not yet use one complete centralized, granular permission engine across all dedicated models. | PARTIAL |
 | Notifications | Notifications now carry school ownership for new producers and are filtered by school/role. Old notifications with no determinable school remain stored but are not shown in tenant feeds. Email/SMS/WhatsApp delivery is partial or stubbed. | PARTIAL |
@@ -67,6 +67,7 @@ This report records the current source state and distinguishes implemented sourc
 17. Added generated, school-sequenced staff numbers and serialized duplicate checks that include archived HR records, preserving the generic register and payroll links.
 18. Extended admission number uniqueness checks to include archived student records across manual admission, import, and edit flows, so historical identifiers are not recycled.
 19. Added a database migration that rejects updates/deletes to audit and record-history rows and changes history foreign keys to restrict hard deletion of referenced users, schools, or module records. Existing rows are preserved; migration execution remains pending isolated-database review.
+20. Added school-scoped student/staff document uploads with allowed-type signature validation, a 3 MB limit, immutable versions, manual quarantine review by a second administrator/headteacher, authenticated downloads/previews, and family access to approved linked-student files. Uploads are excluded from offline mutation storage; no malware scan is claimed.
 
 ## Migration requirements
 
@@ -78,6 +79,7 @@ This report records the current source state and distinguishes implemented sourc
 - `20261206170000_stock_count_approval`: adds the school-owned count/review table and an optional unique source stock-count link on movements; existing stock and movement rows remain intact.
 - `20261206180000_school_scoped_transport_routes`: adds nullable school ownership and an index to transport routes. Existing routes remain unowned to preserve legacy cross-school vehicle references; new routes are school-owned.
 - `20261206190000_immutable_audit_history`: adds PostgreSQL append-only triggers for audit/history and replaces nullable/cascading parent foreign keys with restrictive deletion behavior. No existing rows are updated or removed.
+- `20261206200000_student_document_versions`: creates a school-owned byte store linked to student or HR `ModuleRecord` rows, with document version uniqueness, status/reviewer metadata, file integrity hashes, and a composite school/record foreign key. It adds no public file path and does not rewrite existing metadata-only document records.
 - These migrations require execution on an isolated development/test PostgreSQL database and review of generated SQL before any production deployment. No database has been modified in this work session.
 
 ## Next implementation order
@@ -90,7 +92,7 @@ This report records the current source state and distinguishes implemented sourc
 
 ## Current verification limits
 
-- Source tests cover permission logic, school-scope regressions, inventory ledger arithmetic and scope invariants, one-time MFA recovery-code handling, dynamic class/stream validation, admission name matching, and security helpers.
+- Source tests cover permission logic, school-scope regressions, document upload validation and scoped review/download policy, staff/admission identifier handling, inventory ledger arithmetic, one-time MFA recovery-code handling, CBC validation, dynamic class/stream validation, admission name matching, and security helpers.
 - Prisma schema validation/client generation and frontend production build are available locally.
 - Full database integration, migration execution, multi-device offline conflict tests, browser E2E, and live providers remain unverified.
 - This audit does not certify operational readiness; it is the working completion matrix for the authorized implementation roadmap.

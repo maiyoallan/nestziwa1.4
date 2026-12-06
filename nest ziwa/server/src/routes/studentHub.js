@@ -91,13 +91,20 @@ async function financialSummary(record, schoolId) {
 async function buildHub(record, schoolId, viewer) {
   const admissionNumber = admissionOf(record);
   const canViewFinancial = ['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','BURSAR','DIRECTOR','PARENT','STUDENT'].includes(viewer?.role);
-  const [photo, guardians, exams, financial, attendance, documents, discipline, history, transportOnly] = await Promise.all([
+  const mayViewSensitive = ['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','ADMISSIONS','DIRECTOR','PARENT','STUDENT'].includes(viewer?.role);
+  const isPortalViewer = ['PARENT','STUDENT'].includes(viewer?.role);
+  const [photo, guardians, exams, financial, attendance, documents, documentFiles, discipline, history, transportOnly] = await Promise.all([
     prisma.studentPhoto.findUnique({ where: { recordId: record.id }, select: { updatedAt: true } }),
     prisma.moduleRecord.findMany({ where: { schoolId, module: 'guardians', deletedAt: null }, select: { id: true, title: true, data: true } }),
     prisma.moduleRecord.findMany({ where: { schoolId, module: 'examinations', deletedAt: null }, orderBy: { updatedAt: 'desc' }, take: 500 }),
     canViewFinancial ? financialSummary(record, schoolId) : Promise.resolve(null),
     prisma.schoolAttendance.findMany({ where: { schoolId, studentRecordId: record.id, archivedAt: null }, include: { recordedBy: { select: { name: true } } }, orderBy: { date: 'desc' }, take: 500 }),
     prisma.moduleRecord.findMany({ where: { schoolId, module: 'documents', deletedAt: null }, orderBy: { updatedAt: 'desc' }, take: 500 }),
+    mayViewSensitive ? prisma.studentDocumentFile.findMany({
+      where: { schoolId, relatedRecordId: record.id, ...(isPortalViewer ? { status: 'APPROVED' } : {}) },
+      select: { id: true, documentGroupId: true, version: true, category: true, fileName: true, mimeType: true, sizeBytes: true, status: true, createdAt: true, reviewNote: true, reviewedBy: { select: { name: true } } },
+      orderBy: [{ createdAt: 'desc' }, { version: 'desc' }], take: 100
+    }) : Promise.resolve([]),
     prisma.moduleRecord.findMany({ where: { schoolId, module: 'discipline', deletedAt: null }, orderBy: { updatedAt: 'desc' }, take: 500 }),
     prisma.recordHistory.findMany({ where: { recordId: record.id }, include: { user: { select: { name: true, role: true } } }, orderBy: { createdAt: 'desc' }, take: 200 }),
     viewer?.role === 'TRANSPORT_MANAGER' ? prisma.transportAssignment.findMany({
@@ -126,7 +133,6 @@ async function buildHub(record, schoolId, viewer) {
     id: row.id, from: classLabel(row.before?.data), to: classLabel(row.after?.data),
     date: row.createdAt, reason: row.reason || '', changedBy: row.user?.name || 'School staff'
   }));
-  const mayViewSensitive = ['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','ADMISSIONS','DIRECTOR','PARENT','STUDENT'].includes(viewer?.role);
   const profileRecord = mayViewSensitive ? record : {
     ...record,
     data: Object.fromEntries(Object.entries(record.data || {}).filter(([key]) => !/medical|health|emergency|allerg|medication|diagnos|disability|guardian|parent|phone|email|address/i.test(key)))
@@ -148,7 +154,7 @@ async function buildHub(record, schoolId, viewer) {
     record: profileRecord,
     photoUrl: photo ? `/api/student-hub/${record.id}/photo?v=${photo.updatedAt.getTime()}` : null,
     guardians: visibleGuardians,
-    siblings, results, attendance, documents: visibleDocuments, discipline: visibleDiscipline,
+    siblings, results, attendance, documents: visibleDocuments, documentFiles, discipline: visibleDiscipline,
     history: visibleHistory, classHistory, financialAccess: canViewFinancial, ...(financial || {}), transportAssignments
   };
 }

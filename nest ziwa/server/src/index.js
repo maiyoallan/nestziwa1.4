@@ -27,6 +27,7 @@ import transportRoutes from './routes/transport.js';
 import salaryRunRoutes from './routes/salaryRuns.js';
 import importRoutes from './routes/imports.js';
 import inventoryRoutes from './routes/inventory.js';
+import documentRoutes from './routes/documents.js';
 import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 const app = express();
@@ -122,7 +123,7 @@ function wrapAsyncRoutes(router) {
   }
   return router;
 }
-const routeModules = [bankWebhookRoutes,authRoutes,recordRoutes,assetRoutes,newsletterRoutes,reportCardRoutes,accountingRoutes,paymentRoutes,paymentGatewayRoutes,studentHubRoutes,transportRoutes,salaryRunRoutes,importRoutes,inventoryRoutes,notificationRoutes,directorRoutes,assistantRoutes,userRoutes];
+const routeModules = [bankWebhookRoutes,authRoutes,recordRoutes,assetRoutes,newsletterRoutes,reportCardRoutes,accountingRoutes,paymentRoutes,paymentGatewayRoutes,studentHubRoutes,transportRoutes,salaryRunRoutes,importRoutes,inventoryRoutes,documentRoutes,notificationRoutes,directorRoutes,assistantRoutes,userRoutes];
 routeModules.forEach(wrapAsyncRoutes);
 app.use('/api/webhooks/bank', bankWebhookRoutes);
 app.use('/api/auth', authRoutes);
@@ -138,6 +139,7 @@ app.use('/api/transport', authenticate, transportRoutes);
 app.use('/api/salaries', authenticate, salaryRunRoutes);
 app.use('/api/imports', authenticate, allowRoles('SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER','BURSAR'), express.json({ limit: '20mb' }), importRoutes);
 app.use('/api/inventory', authenticate, inventoryRoutes);
+app.use('/api/documents', authenticate, documentRoutes);
 app.use('/api/notifications', authenticate, notificationRoutes);
 app.use('/api/director', authenticate, directorRoutes);
 app.use('/api/assistant', assistantRateLimit, authenticate, assistantRoutes);
