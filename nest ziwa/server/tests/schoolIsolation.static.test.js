@@ -271,7 +271,12 @@ test('new transport routes are school-owned and route references are checked aga
   assert.match(schema, /model TransportRoute \{[\s\S]*?schoolId\s+String\?[\s\S]*?school\s+School\?/);
   assert.match(schema, /transportRoutes TransportRoute\[\]/);
   assert.match(migration, /ADD COLUMN "schoolId" TEXT/);
-  assert.match(transport, /where: \{ OR: \[\{ schoolId: school\.id \}, \{ schoolId: null \}\], isActive: true \}/);
+  assert.match(transport, /where: \{ OR: \[\{ schoolId: school\.id \}, \{ schoolId: null \}\] \}/);
+  assert.match(transport, /router\.patch\('\/routes\/:id'/);
+  assert.match(transport, /router\.patch\('\/vehicles\/:id'/);
+  assert.match(transport, /transportRouteHistory\.create/);
+  assert.match(transport, /transportVehicleHistory\.create/);
+  assert.match(transport, /End or move active student assignments before taking this vehicle out of service/);
   assert.match(transport, /schoolId: school\.id, name: parsed\.data\.name\.toUpperCase\(\)/);
   assert.match(transport, /routeForSchool\(school\.id, parsed\.data\.routeId\)/);
   assert.match(transport, /The vehicle route is not available to this school/);

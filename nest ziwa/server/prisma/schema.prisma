@@ -95,6 +95,8 @@ model User {
   receivedImportForwards ImportForward[] @relation("ImportForwardRecipient")
   createdFeeSchedules FeeSchedule[] @relation("FeeScheduleCreator")
   changedTransportAssignments TransportAssignmentHistory[]
+  changedTransportRoutes TransportRouteHistory[]
+  changedTransportVehicles TransportVehicleHistory[]
 }
 model Student {
   id            String   @id @default(cuid())
@@ -303,6 +305,8 @@ model Vehicle {
   route       TransportRoute? @relation(fields: [routeId], references: [id], onDelete: SetNull)
   school      School? @relation(fields: [schoolId], references: [id], onDelete: SetNull)
   assignments TransportAssignment[]
+  history TransportVehicleHistory[]
+  @@unique([schoolId, id])
 }
 model TransportRoute {
   id          String @id @default(cuid())
@@ -314,6 +318,8 @@ model TransportRoute {
   school      School? @relation(fields: [schoolId], references: [id], onDelete: SetNull)
   vehicles    Vehicle[]
   assignments TransportAssignment[]
+  history TransportRouteHistory[]
+  @@unique([schoolId, id])
   @@index([schoolId, isActive, name])
 }
 model Announcement {
@@ -608,6 +614,8 @@ model School {
   feeSchedules FeeSchedule[]
   scheduledFeeCharges FeeScheduleCharge[]
   transportAssignmentHistory TransportAssignmentHistory[]
+  transportRouteHistory TransportRouteHistory[]
+  transportVehicleHistory TransportVehicleHistory[]
 }
 
 model StockItem {
@@ -1036,6 +1044,38 @@ model TransportAssignmentHistory {
   assignment TransportAssignment @relation(fields: [schoolId, assignmentId], references: [schoolId, id], onDelete: Restrict)
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
   @@index([schoolId, assignmentId, createdAt])
+}
+
+model TransportRouteHistory {
+  id String @id @default(cuid())
+  schoolId String
+  routeId String
+  userId String
+  action String
+  before Json?
+  after Json?
+  reason String?
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  route TransportRoute @relation(fields: [schoolId, routeId], references: [schoolId, id], onDelete: Restrict)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@index([schoolId, routeId, createdAt])
+}
+
+model TransportVehicleHistory {
+  id String @id @default(cuid())
+  schoolId String
+  vehicleId String
+  userId String
+  action String
+  before Json?
+  after Json?
+  reason String?
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  vehicle Vehicle @relation(fields: [schoolId, vehicleId], references: [schoolId, id], onDelete: Restrict)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@index([schoolId, vehicleId, createdAt])
 }
 
 model SalaryRun {

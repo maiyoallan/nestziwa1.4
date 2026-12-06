@@ -19,3 +19,18 @@ test('transport assignment lifecycle writes immutable school-scoped history tran
   assert.match(migration, /TransportAssignmentHistory_append_only/);
   assert.match(migration, /ON DELETE RESTRICT/);
 });
+
+test('route and vehicle edits are school-owned, capacity-safe, and append before/after snapshots', async () => {
+  const route = await readFile(path.resolve(here, '..', 'src', 'routes', 'transport.js'), 'utf8');
+  const schema = await readFile(path.resolve(here, '..', 'prisma', 'schema.prisma'), 'utf8');
+  const migration = await readFile(path.resolve(here, '..', 'prisma', 'migrations', '20261206234000_transport_configuration_history', 'migration.sql'), 'utf8');
+  assert.match(route, /WHERE "id" = \$\{req\.params\.id\} AND "schoolId" = \$\{school\.id\} FOR UPDATE/);
+  assert.match(route, /router\.patch\('\/routes\/:id'/);
+  assert.match(route, /router\.patch\('\/vehicles\/:id'/);
+  assert.match(route, /before: routeSnapshot\(before\), after: routeSnapshot\(saved\)/);
+  assert.match(route, /before: vehicleSnapshot\(before\), after: vehicleSnapshot\(saved\)/);
+  assert.match(schema, /model TransportRouteHistory/);
+  assert.match(schema, /model TransportVehicleHistory/);
+  assert.match(migration, /TransportRouteHistory_append_only/);
+  assert.match(migration, /TransportVehicleHistory_append_only/);
+});
