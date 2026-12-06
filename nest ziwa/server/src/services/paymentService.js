@@ -102,6 +102,11 @@ export async function createStagedPayment({school,userId,input,recordTitle='STUD
       const concern=await prisma.$transaction(async tx=>{const created=await notifyPaymentConcern({db:tx,schoolId:school.id,paymentId:duplicate.id,channel,transactionCode,reason:`Transaction code ${transactionCode} already exists for ${channel}. Keep this submission unposted and verify the original receipt.`,createdById:userId,title:'Duplicate payment transaction code'});await tx.auditLog.create({data:{userId,action:'FLAG_PAYMENT_REFERENCE_COLLISION',entity:'PaymentTransaction',entityId:duplicate.id,details:{channel,transactionCode,concernId:created.id}}});return created;});
       return {conflict:true,payment:duplicate,concern};
     }
+    const sharedDuplicate=await prisma.sharedPayment.findFirst({where:{schoolId:school.id,channel,transactionCode}});
+    if(sharedDuplicate){
+      const concern=await prisma.$transaction(async tx=>{const created=await notifyPaymentConcern({db:tx,schoolId:school.id,channel,transactionCode,reason:`Transaction code ${transactionCode} is already attached to shared receipt ${transactionCode}. Keep this submission unposted and verify the shared allocation.`,createdById:userId,title:'Payment reference belongs to a shared receipt'});await tx.auditLog.create({data:{schoolId:school.id,userId,action:'FLAG_PAYMENT_REFERENCE_SHARED_RECEIPT_COLLISION',entity:'SharedPayment',entityId:sharedDuplicate.id,details:{channel,transactionCode,concernId:created.id}}});return created;});
+      return {conflict:true,payment:sharedDuplicate,concern};
+    }
   }
 
   try {
@@ -143,6 +148,11 @@ export async function createStagedPayment({school,userId,input,recordTitle='STUD
       if(racedByReference){
         const concern=await prisma.$transaction(async tx=>{const created=await notifyPaymentConcern({db:tx,schoolId:school.id,paymentId:racedByReference.id,channel,transactionCode,reason:`A concurrent submission reused payment reference ${transactionCode}. It was stopped before posting; verify the original entry.`,createdById:userId,title:'Concurrent payment collision'});await tx.auditLog.create({data:{userId,action:'FLAG_PAYMENT_CONCURRENT_COLLISION',entity:'PaymentTransaction',entityId:racedByReference.id,details:{channel,transactionCode,concernId:created.id}}});return created;});
         return {conflict:true,payment:racedByReference,concern};
+      }
+      const racedBySharedReference=transactionCode?await prisma.sharedPayment.findFirst({where:{schoolId:school.id,channel,transactionCode}}):null;
+      if(racedBySharedReference){
+        const concern=await prisma.$transaction(async tx=>{const created=await notifyPaymentConcern({db:tx,schoolId:school.id,channel,transactionCode,reason:`Payment reference ${transactionCode} was concurrently attached to a shared receipt. This individual payment was stopped before posting.`,createdById:userId,title:'Concurrent shared payment reference collision'});await tx.auditLog.create({data:{schoolId:school.id,userId,action:'FLAG_PAYMENT_CONCURRENT_SHARED_COLLISION',entity:'SharedPayment',entityId:racedBySharedReference.id,details:{channel,transactionCode,concernId:created.id}}});return created;});
+        return {conflict:true,payment:racedBySharedReference,concern};
       }
     }
     throw error;

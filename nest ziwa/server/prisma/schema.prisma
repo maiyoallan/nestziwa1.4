@@ -76,6 +76,8 @@ model User {
   schoolLinks SchoolLink[]
   recordedPayments PaymentTransaction[] @relation("PaymentRecorder")
   verifiedPayments PaymentTransaction[] @relation("PaymentVerifier")
+  createdSharedPayments SharedPayment[] @relation("SharedPaymentCreator")
+  verifiedSharedPayments SharedPayment[] @relation("SharedPaymentVerifier")
   raisedPaymentConcerns PaymentConcern[] @relation("ConcernCreator")
   resolvedPaymentConcerns PaymentConcern[] @relation("ConcernResolver")
   createdInKindPledges InKindPledge[] @relation("PledgeCreator")
@@ -350,6 +352,7 @@ model ModuleRecord {
   documents StudentDocumentFile[] @relation("StudentDocumentRecord")
   feePayments PaymentTransaction[] @relation("PaymentStudent")
   paymentApplications PaymentApplication[]
+  sharedPaymentStudents SharedPaymentSplit[] @relation("SharedPaymentStudent")
   verifiedPaymentRecord PaymentTransaction? @relation("PaymentRecord")
   inKindPledges InKindPledge[]
   inKindMovements InKindMovement[]
@@ -622,6 +625,8 @@ model School {
   transportRouteHistory TransportRouteHistory[]
   transportVehicleHistory TransportVehicleHistory[]
   transportBills TransportBilling[]
+  sharedPayments SharedPayment[]
+  sharedPaymentSplits SharedPaymentSplit[]
 }
 
 model StockItem {
@@ -775,6 +780,7 @@ model JournalEntry {
   paymentTransaction PaymentTransaction?
   salaryRun SalaryRun?
   transportBilling TransportBilling?
+  sharedPayment SharedPayment?
   @@unique([schoolId, entryNumber])
   @@unique([schoolId, id])
   @@unique([sourceType, sourceId])
@@ -884,6 +890,7 @@ model PaymentTransaction {
   paymentRecord ModuleRecord? @relation("PaymentRecord", fields: [paymentRecordId], references: [id], onDelete: Restrict)
   concerns PaymentConcern[]
   applications PaymentApplication[]
+  sharedSplit SharedPaymentSplit?
   inKindMovement InKindMovement?
   paymentPrompt PaymentPrompt? @relation("PromptSettlement")
   @@unique([schoolId, channel, transactionCode])
@@ -925,6 +932,58 @@ model PaymentApplication {
   feeRecord ModuleRecord @relation(fields: [schoolId, feeRecordId], references: [schoolId, id], onDelete: Restrict)
   @@unique([schoolId, paymentId, feeRecordId])
   @@index([schoolId, feeRecordId, createdAt])
+}
+
+model SharedPayment {
+  id String @id @default(cuid())
+  schoolId String
+  createdById String
+  verifiedById String?
+  channel PaymentChannel
+  transactionCode String
+  idempotencyKey String @unique
+  requestFingerprint String
+  amount Decimal @db.Decimal(14,2)
+  cashbook String @default("BANK")
+  explanation String?
+  status String @default("PENDING_VERIFICATION")
+  statementReference String?
+  statementAmount Decimal? @db.Decimal(14,2)
+  verificationNote String?
+  verifiedAt DateTime?
+  journalEntryId String? @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  createdBy User @relation("SharedPaymentCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  verifiedBy User? @relation("SharedPaymentVerifier", fields: [verifiedById], references: [id], onDelete: Restrict)
+  journalEntry JournalEntry? @relation(fields: [schoolId, journalEntryId], references: [schoolId, id], onDelete: Restrict)
+  splits SharedPaymentSplit[]
+  @@unique([schoolId, id])
+  @@unique([schoolId, channel, transactionCode])
+  @@unique([schoolId, journalEntryId])
+  @@index([schoolId, status, createdAt])
+}
+
+model SharedPaymentSplit {
+  id String @id @default(cuid())
+  schoolId String
+  sharedPaymentId String
+  studentRecordId String
+  paymentTransactionId String? @unique
+  admissionNumber String
+  className String
+  allocation String
+  amount Decimal @db.Decimal(14,2)
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  sharedPayment SharedPayment @relation(fields: [schoolId, sharedPaymentId], references: [schoolId, id], onDelete: Restrict)
+  studentRecord ModuleRecord @relation("SharedPaymentStudent", fields: [schoolId, studentRecordId], references: [schoolId, id], onDelete: Restrict)
+  paymentTransaction PaymentTransaction? @relation(fields: [schoolId, paymentTransactionId], references: [schoolId, id], onDelete: Restrict)
+  @@unique([schoolId, id])
+  @@unique([schoolId, sharedPaymentId, studentRecordId, allocation])
+  @@unique([schoolId, paymentTransactionId])
+  @@index([schoolId, studentRecordId, createdAt])
 }
 
 model InKindPledge {

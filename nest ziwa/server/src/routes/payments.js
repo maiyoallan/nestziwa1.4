@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../db.js';
@@ -12,9 +13,11 @@ import { roleCan } from '../config/permissions.js';
 import { contributionRequirementsOverlap, hasManualContributionExpectation, studentMatchesContributionRequirement } from '../utils/contributionRequirements.js';
 import { inKindStockItemCode, isValidStockQuantity, nextStockBalance } from '../utils/inventoryLedger.js';
 import { applyPaymentToCharges } from '../utils/paymentApplications.js';
+import { normalizeSharedPaymentSplits, sharedPaymentFingerprint } from '../utils/sharedPayments.js';
 
 const router=Router();
 const financeRoles=['SYSTEM_ADMIN','HEADTEACHER','BURSAR','DIRECTOR'];
+const SHARED_PAYMENT_CHANNELS=['MPESA_PAYBILL','AIRTEL_MONEY','CHEQUE','BANK_TRANSFER','CASH','OTHER'];
 const contributionRequirementSchema=z.object({className:z.string().trim().max(80).optional(),item:z.enum(IN_KIND_ITEMS),quantity:z.number().positive(),unit:z.string().trim().min(1).max(20),period:z.string().trim().min(2).max(40),unitValue:z.number().nonnegative().optional().nullable(),dueAt:z.string().datetime().optional().nullable()});
 function authorize(req,res,next){if(!financeRoles.includes(req.user.role)&&!canAccessPaymentRoute({role:req.user.role,method:req.method,path:req.path,channel:req.body?.channel}))return res.status(403).json({message:'Finance access denied.'});next();}
 router.use(authorize);
@@ -42,9 +45,38 @@ router.get('/class-parent-contacts',async(req,res)=>{
 
 router.get('/',async(req,res)=>{
   try{const school=await paymentSchool(req);const where={schoolId:school.id};if(req.query.status)where.status=String(req.query.status);if(req.query.className)where.className=String(req.query.className).toUpperCase();if(req.query.item)where.item=String(req.query.item).toUpperCase();
-    const [payments,concerns]=await Promise.all([prisma.paymentTransaction.findMany({where,include:{studentRecord:{select:{title:true,data:true}},paymentRecord:{select:{id:true,title:true}},applications:{include:{feeRecord:{select:{id:true,title:true}}},orderBy:{createdAt:'asc'}},concerns:{where:{status:'OPEN'},orderBy:{createdAt:'desc'},take:5}},orderBy:{createdAt:'desc'},take:500}),prisma.paymentConcern.count({where:{schoolId:school.id,status:'OPEN'}})]);
+    const [payments,concerns]=await Promise.all([prisma.paymentTransaction.findMany({where,include:{studentRecord:{select:{title:true,data:true}},paymentRecord:{select:{id:true,title:true}},sharedSplit:{include:{sharedPayment:{select:{id:true,transactionCode:true,amount:true,status:true}}}},applications:{include:{feeRecord:{select:{id:true,title:true}}},orderBy:{createdAt:'asc'}},concerns:{where:{status:'OPEN'},orderBy:{createdAt:'desc'},take:5}},orderBy:{createdAt:'desc'},take:500}),prisma.paymentConcern.count({where:{schoolId:school.id,status:'OPEN'}})]);
     res.json({school,payments,openConcerns:concerns});
   }catch(error){handleError(res,error);}
+});
+
+router.get('/shared',async(req,res)=>{
+  try{const school=await paymentSchool(req);const payments=await prisma.sharedPayment.findMany({where:{schoolId:school.id},include:{createdBy:{select:{id:true,name:true}},verifiedBy:{select:{id:true,name:true}},journalEntry:{select:{id:true,entryNumber:true}},splits:{include:{studentRecord:{select:{id:true,title:true,data:true}},paymentTransaction:{include:{applications:{include:{feeRecord:{select:{id:true,title:true}}}}}}},orderBy:{createdAt:'asc'}}},orderBy:{createdAt:'desc'},take:500});res.json({payments:payments.map(row=>({...row,amount:Number(row.amount),statementAmount:row.statementAmount==null?null:Number(row.statementAmount),allocatedAmount:row.splits.reduce((sum,split)=>sum+Number(split.amount),0),unallocatedAmount:Math.max(0,Number(row.amount)-row.splits.reduce((sum,split)=>sum+Number(split.amount),0))}))});}catch(error){handleError(res,error);}
+});
+
+router.post('/shared',async(req,res)=>{
+  if(req.user.role==='DIRECTOR'||!roleCan(req.user.role,'finance:edit'))return res.status(403).json({message:'Only the school finance team can record a shared receipt.'});
+  const parsed=z.object({schoolId:z.string().optional(),channel:z.enum(SHARED_PAYMENT_CHANNELS),transactionCode:z.string().trim().min(2).max(120),amount:z.number().positive().max(100000000),explanation:z.string().trim().max(1000).optional(),idempotencyKey:z.string().trim().min(8).max(180),allocations:z.array(z.object({studentRecordId:z.string().trim().min(1),allocation:z.enum(['TUITION','TRANSPORT','OTHER_FEES']),amount:z.number().positive().max(100000000)})).min(1).max(30)}).safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({message:'Enter a receipt reference, total amount, idempotency key, and one or more student/category allocations.'});
+  try{
+    const school=await paymentSchool(req,parsed.data.schoolId),transactionCode=parsed.data.transactionCode.toUpperCase(),channel=parsed.data.channel;
+    const normalized=normalizeSharedPaymentSplits(parsed.data.allocations,parsed.data.amount);if(normalized.error)return res.status(400).json({message:normalized.error});
+    const explanation=String(parsed.data.explanation||'').trim();if(channel==='OTHER'&&!explanation)return res.status(400).json({message:'Explain the shared receipt payment method.'});
+    const requestFingerprint=sharedPaymentFingerprint({channel,transactionCode,amount:normalized.totalAmount,explanation,splits:normalized.splits});
+    const replay=await prisma.sharedPayment.findUnique({where:{idempotencyKey:parsed.data.idempotencyKey}});
+    if(replay){if(replay.schoolId!==school.id)return res.status(409).json({message:'That idempotency key was already used. Submit a new key and check the original school entry.'});if(replay.requestFingerprint===requestFingerprint)return res.json({payment:replay,idempotent:true});return res.status(409).json({message:'This idempotency key was reused with different shared-payment details. Review the original receipt before retrying.'});}
+    const [existingPayment,existingShared]=await Promise.all([prisma.paymentTransaction.findFirst({where:{schoolId:school.id,channel,transactionCode}}),prisma.sharedPayment.findFirst({where:{schoolId:school.id,channel,transactionCode}})]);
+    if(existingPayment||existingShared){await prisma.$transaction(async tx=>{const concern=await notifyPaymentConcern({db:tx,schoolId:school.id,channel,transactionCode,reason:'This receipt reference is already attached to another payment. The shared receipt remains uncreated until finance reviews the existing entry.',createdById:req.user.id,title:'Shared payment reference collision'});await tx.auditLog.create({data:{schoolId:school.id,userId:req.user.id,action:'FLAG_SHARED_PAYMENT_REFERENCE_COLLISION',entity:'PaymentConcern',entityId:concern.id,details:{channel,transactionCode,existingSharedPaymentId:existingShared?.id||null}}});});return res.status(409).json({message:'That receipt reference is already in use. Review the existing payment before creating a shared allocation.'});}
+    const studentIds=[...new Set(normalized.splits.map(split=>split.studentRecordId))],students=await prisma.moduleRecord.findMany({where:{id:{in:studentIds},module:'students',schoolId:school.id,deletedAt:null},select:{id:true,title:true,data:true}}),studentsById=new Map(students.map(student=>[student.id,student]));
+    if(students.length!==studentIds.length)return res.status(400).json({message:'Every allocation must reference an active student in the selected school.'});
+    const payment=await prisma.$transaction(async tx=>{
+      const created=await tx.sharedPayment.create({data:{schoolId:school.id,createdById:req.user.id,channel,transactionCode,idempotencyKey:parsed.data.idempotencyKey,requestFingerprint,amount:new Prisma.Decimal(normalized.totalAmount),cashbook:channel==='CASH'?'MAIN':'BANK',explanation:explanation||null}});
+      await tx.sharedPaymentSplit.createMany({data:normalized.splits.map(split=>{const student=studentsById.get(split.studentRecordId),data=student.data||{};return{schoolId:school.id,sharedPaymentId:created.id,studentRecordId:student.id,admissionNumber:String(data['Admission number']||'').trim().toUpperCase(),className:String(data.Class||'').trim().toUpperCase(),allocation:split.allocation,amount:new Prisma.Decimal(split.amount)};})});
+      await tx.auditLog.create({data:{schoolId:school.id,userId:req.user.id,action:'RECORD_SHARED_STUDENT_PAYMENT',entity:'SharedPayment',entityId:created.id,details:{channel,transactionCode,totalAmount:normalized.totalAmount,allocatedAmount:normalized.allocatedAmount,unallocatedAmount:normalized.unallocatedAmount,splitCount:normalized.splits.length,splits:normalized.splits}}});
+      return tx.sharedPayment.findFirst({where:{id:created.id,schoolId:school.id},include:{splits:{orderBy:{createdAt:'asc'}}}});
+    });
+    res.status(201).json({payment,allocatedAmount:normalized.allocatedAmount,unallocatedAmount:normalized.unallocatedAmount,message:`Shared receipt staged for verification. KES ${normalized.allocatedAmount.toFixed(2)} is allocated and KES ${normalized.unallocatedAmount.toFixed(2)} remains unallocated.`});
+  }catch(error){if(error.code==='P2002')return res.status(409).json({message:'That idempotency key or receipt reference has already been recorded.'});handleError(res,error);}
 });
 
 router.post('/',async(req,res)=>{
@@ -99,6 +131,61 @@ router.post('/concerns/:id/resolve',async(req,res)=>{
       return resolved;
     });res.json({concern:updated});
   }catch(error){handleError(res,error);}
+});
+
+router.post('/shared/:id/verify',async(req,res)=>{
+  const parsed=z.object({schoolId:z.string().optional(),statementReference:z.string().trim().max(140).optional(),statementAmount:z.number().nonnegative().optional(),verificationNote:z.string().trim().max(1000).optional()}).safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({message:'Enter the confirmed total, statement reference, and optional verification note.'});
+  try{
+    const school=await paymentSchool(req,parsed.data.schoolId),shared=await prisma.sharedPayment.findFirst({where:{id:req.params.id,schoolId:school.id},include:{splits:{include:{studentRecord:{select:{id:true,title:true,data:true}}},orderBy:{createdAt:'asc'}}}});
+    if(!shared)return res.status(404).json({message:'Shared payment not found.'});
+    if(shared.status==='VERIFIED_BALANCED')return res.status(409).json({message:'This shared receipt is already verified and posted.'});
+    if(['CANCELLED','REVERSED'].includes(shared.status))return res.status(409).json({message:'Cancelled or reversed shared receipts cannot be verified.'});
+    const statementReference=String(parsed.data.statementReference||'').trim().toUpperCase()||null,amount=Number(shared.amount),issues=[];
+    if(['MPESA_PAYBILL','AIRTEL_MONEY','CHEQUE','BANK_TRANSFER'].includes(shared.channel)&&!statementReference)issues.push('Enter the bank, mobile money, or cheque statement reference.');
+    if(parsed.data.statementAmount===undefined)issues.push('Enter the full amount confirmed from the receipt or bank statement.');
+    else if(Math.abs(parsed.data.statementAmount-amount)>0.01)issues.push(`Confirmed receipt amount ${parsed.data.statementAmount.toFixed(2)} does not match the original shared receipt total ${amount.toFixed(2)}.`);
+    if(shared.channel==='OTHER'&&!shared.explanation)issues.push('Explain the shared receipt payment method.');
+    const refs=[...new Set([statementReference,shared.transactionCode].filter(Boolean))];let matchedBankTransaction=null;
+    if(refs.length){matchedBankTransaction=await prisma.bankTransaction.findFirst({where:{schoolId:school.id,OR:refs.flatMap(reference=>[{reference},{externalId:reference}])}});if(matchedBankTransaction){if(Math.abs(Number(matchedBankTransaction.amount)-amount)>0.01)issues.push(`Imported bank amount ${Number(matchedBankTransaction.amount).toFixed(2)} does not match the shared receipt total ${amount.toFixed(2)}.`);if(matchedBankTransaction.admissionNumber&&!shared.splits.some(split=>split.admissionNumber===String(matchedBankTransaction.admissionNumber).trim().toUpperCase()))issues.push('Imported bank admission number is not included in this shared receipt.');if(matchedBankTransaction.journalEntryId)issues.push('This bank statement row is already posted; review it in Bank reconciliation.');}}
+    if(issues.length){await prisma.$transaction(async tx=>{await tx.sharedPayment.update({where:{id:shared.id},data:{status:'CONCERN',statementReference,statementAmount:parsed.data.statementAmount!==undefined?new Prisma.Decimal(parsed.data.statementAmount):null,verificationNote:issues.join(' ')}});await tx.auditLog.create({data:{schoolId:school.id,userId:req.user.id,action:'FLAG_SHARED_PAYMENT_MISMATCH',entity:'SharedPayment',entityId:shared.id,details:{issues,transactionCode:shared.transactionCode,statementAmount:parsed.data.statementAmount??null}}});await tx.notification.createMany({data:['BURSAR','HEADTEACHER','SYSTEM_ADMIN','DIRECTOR'].map(targetRole=>({schoolId:school.id,targetRole,severity:'HIGH',title:'Shared payment needs follow-up',message:issues.join(' '),entity:'SharedPayment',entityId:shared.id}))});});return res.status(409).json({message:issues.join(' ')});}
+    const result=await prisma.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${school.id}), hashtext(${`shared-payment:${shared.id}`}))`;
+      await tx.$queryRaw`SELECT "id" FROM "SharedPayment" WHERE "id" = ${shared.id} AND "schoolId" = ${school.id} FOR UPDATE`;
+      const current=await tx.sharedPayment.findFirst({where:{id:shared.id,schoolId:school.id},select:{status:true}});
+      if(current?.status==='VERIFIED_BALANCED')throw Object.assign(new Error('This shared receipt was verified by another request and cannot be posted again.'),{status:409});
+      await ensureSchoolAndChart(tx,school);
+      const splitTotal=shared.splits.reduce((sum,split)=>sum+Math.round(Number(split.amount)*100),0)/100,unallocatedAmount=Math.max(0,Math.round((amount-splitTotal)*100)/100);
+      const cashCode=shared.channel==='CASH'?'1000':'1020',accountCodes=unallocatedAmount>0?[cashCode,'1100','2000']:[cashCode,'1100'];
+      const accounts=await tx.ledgerAccount.findMany({where:{schoolId:school.id,code:{in:accountCodes},active:true}}),byCode=new Map(accounts.map(account=>[account.code,account]));
+      if(accountCodes.some(code=>!byCode.has(code)))throw Object.assign(new Error('The required cash, fees receivable, or Fee Suspense account is missing.'),{status:400});
+      const lines=[{accountId:byCode.get(cashCode).id,debit:amount,cashbook:shared.cashbook,memo:`Shared receipt ${shared.transactionCode}`},{accountId:byCode.get('1100').id,credit:splitTotal,memo:`Student allocations for ${shared.transactionCode}`}];
+      if(unallocatedAmount>0)lines.push({accountId:byCode.get('2000').id,credit:unallocatedAmount,memo:`Unallocated portion of ${shared.transactionCode}`});
+      const journal=await postBalancedEntry(tx,{school,description:`Shared student fee receipt ${shared.transactionCode}`,sourceType:'SHARED_STUDENT_PAYMENT',sourceId:shared.id,createdById:req.user.id,transactionDate:new Date(),lines});
+      if(matchedBankTransaction){await tx.bankTransaction.update({where:{id:matchedBankTransaction.id},data:{status:'POSTED',conflictReason:null,resolvedAt:new Date(),journalEntryId:journal.id}});await tx.auditLog.create({data:{schoolId:school.id,userId:req.user.id,action:'MATCH_SHARED_PAYMENT_TO_BANK_ROW',entity:'BankTransaction',entityId:matchedBankTransaction.id,details:{sharedPaymentId:shared.id,journalEntryId:journal.id}}});}
+      const allocations=[];
+      for(let index=0;index<shared.splits.length;index++){
+        const split=shared.splits[index],studentData=split.studentRecord.data||{},splitAmount=Number(split.amount),childKey=`shared:${shared.id}:split:${split.id}`;
+        const child=await tx.paymentTransaction.create({data:{schoolId:school.id,studentRecordId:split.studentRecordId,createdById:shared.createdById,verifiedById:req.user.id,channel:shared.channel,transactionCode:null,idempotencyKey:childKey,requestFingerprint:createHash('sha256').update(`${shared.requestFingerprint}:${split.id}`).digest('hex'),admissionNumber:split.admissionNumber,className:split.className,allocation:split.allocation,amount:new Prisma.Decimal(splitAmount),cashAmount:new Prisma.Decimal(splitAmount),cashbook:shared.cashbook,explanation:shared.explanation,status:'VERIFIED_BALANCED',concern:null,statementReference:statementReference||shared.transactionCode,statementAmount:new Prisma.Decimal(splitAmount),verificationNote:parsed.data.verificationNote||null,verifiedAt:new Date()}});
+        const [charges,priorPayments]=await Promise.all([
+          tx.moduleRecord.findMany({where:{schoolId:school.id,module:'fees',deletedAt:null,OR:[{data:{path:['Student admission number'],equals:split.admissionNumber}},{data:{path:['Admission number'],equals:split.admissionNumber}}]},select:{id:true,module:true,title:true,data:true,createdAt:true}}),
+          tx.moduleRecord.findMany({where:{schoolId:school.id,module:'payments',deletedAt:null,OR:[{data:{path:['Student admission number'],equals:split.admissionNumber}},{data:{path:['Admission number'],equals:split.admissionNumber}}]},select:{id:true,module:true,title:true,data:true,createdAt:true}}),
+        ]);
+        const applied=applyPaymentToCharges({charges,priorPayments,paymentAmount:splitAmount,allocation:split.allocation});
+        if(applied.applications.length)await tx.paymentApplication.createMany({data:applied.applications.map(item=>({schoolId:school.id,paymentId:child.id,feeRecordId:item.feeRecordId,amount:new Prisma.Decimal(item.amount)}))});
+        const allocationReference=`${shared.transactionCode}-${String(index+1).padStart(2,'0')}`,methodLabels={MPESA_PAYBILL:'M-PESA PAYBILL',AIRTEL_MONEY:'AIRTEL MONEY',CHEQUE:'CHEQUE',BANK_TRANSFER:'BANK TRANSFER',CASH:'CASH',OTHER:'OTHER'};
+        const paymentRecord=await tx.moduleRecord.create({data:{module:'payments',title:`SHARED PAYMENT ${allocationReference}`,schoolId:school.id,createdById:req.user.id,data:{'Receipt number':shared.transactionCode,'Allocation reference':allocationReference,'Original transaction reference':shared.transactionCode,'Original receipt amount (KES)':amount,'Student admission number':split.admissionNumber,'Class':split.className,'Fee type':split.allocation,'Amount (KES)':splitAmount,'Cash amount':splitAmount,'Method':methodLabels[shared.channel],'Reference':shared.transactionCode,'Transaction code':shared.transactionCode,'Verification status':'VERIFIED_BALANCED','Status':'PAID','Payment transaction id':child.id,'Shared payment id':shared.id,'Unapplied allocation credit (KES)':applied.unappliedAmount,'Student name':studentData['Full name']||split.studentRecord.title}}});
+        await tx.paymentTransaction.update({where:{id:child.id},data:{paymentRecordId:paymentRecord.id}});
+        await tx.sharedPaymentSplit.update({where:{id:split.id},data:{paymentTransactionId:child.id}});
+        allocations.push({splitId:split.id,paymentId:child.id,paymentRecordId:paymentRecord.id,studentRecordId:split.studentRecordId,admissionNumber:split.admissionNumber,allocation:split.allocation,amount:splitAmount,feeApplications:applied.applications,unappliedCredit:applied.unappliedAmount});
+      }
+      const saved=await tx.sharedPayment.update({where:{id:shared.id},data:{status:'VERIFIED_BALANCED',verifiedById:req.user.id,verifiedAt:new Date(),statementReference:statementReference||shared.transactionCode,statementAmount:new Prisma.Decimal(parsed.data.statementAmount),verificationNote:parsed.data.verificationNote||null,journalEntryId:journal.id}});
+      await tx.paymentConcern.updateMany({where:{schoolId:school.id,channel:shared.channel,transactionCode:shared.transactionCode,status:'OPEN'},data:{status:'RESOLVED',resolvedById:req.user.id,resolutionNote:parsed.data.verificationNote||'Shared payment receipt verified.',resolvedAt:new Date()}});
+      await tx.auditLog.create({data:{schoolId:school.id,userId:req.user.id,action:'VERIFY_SHARED_STUDENT_PAYMENT',entity:'SharedPayment',entityId:shared.id,details:{transactionCode:shared.transactionCode,totalAmount:amount,allocatedAmount:splitTotal,unallocatedAmount, journalEntryId:journal.id,allocations}}});
+      return{payment:saved,journal,allocations,allocatedAmount:splitTotal,unallocatedAmount};
+    },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:120000});
+    res.json({...result,message:`Shared receipt verified and posted. KES ${result.allocatedAmount.toFixed(2)} was allocated across ${result.allocations.length} student/account line(s); KES ${result.unallocatedAmount.toFixed(2)} remains in Fee Suspense.`});
+  }catch(error){if(error.code==='P2002')return res.status(409).json({message:'This shared receipt or one of its student allocation lines has already been posted.'});handleError(res,error);}
 });
 
 router.post('/:id/verify',async(req,res)=>{
