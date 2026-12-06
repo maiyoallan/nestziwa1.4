@@ -57,8 +57,8 @@ test('contribution requirements, generated expectations, and student roster stay
   assert.match(routes, /module:'students',schoolId:school\.id,deletedAt:null/);
   assert.match(service, /where: \{ schoolId, status: 'APPLIED' \}/);
   assert.match(service, /where: \{ schoolId, studentRecordId: student\.id/);
-  assert.match(records, /materializeRequirementsForStudent\(tx, \{ schoolId, student:/);
-  assert.match(imports, /materializeRequirementsForStudent\(tx, \{ schoolId: row\.batch\.schoolId/);
+  assert.match(records, /integrateNewStudent\(tx, \{ schoolId, student:/);
+  assert.match(imports, /integrateNewStudent\(tx, \{ schoolId: row\.batch\.schoolId/);
 });
 
 test('in-kind valuation is kept out of monetary student fee balances', async () => {

@@ -14,7 +14,7 @@ import { resolveRequestSchool, resolveUserSchoolId, moduleSchoolWhere } from '..
 import { ACCOUNT_TOKEN_PURPOSE, createAccountToken, sendAccountLink } from '../services/accountLinks.js';
 import { academicRecordMatchesAssignments, assignmentMatchesStudent, teacherAssignments, teacherCanReadStudent, teacherCanWriteRecord } from '../utils/academicScope.js';
 import { assessmentResultKey, normalizeAssessmentData, validateAssessmentData } from '../utils/academicAssessments.js';
-import { materializeRequirementsForStudent } from '../services/contributionRequirements.js';
+import { integrateNewStudent, resyncStudentAdmission } from '../services/studentIntegration.js';
 const router = Router();
 const ADMIN_FOLLOWUP_ROLES = ['BURSAR','HEADTEACHER','SYSTEM_ADMIN','DIRECTOR'];
 const payloadSchema = z.object({ title: z.string().trim().min(1).max(180), data: z.record(z.string(), z.any()), reason: z.string().trim().min(5).max(500).optional() });
@@ -271,7 +271,7 @@ router.post('/students/import', async (req, res) => {
       values.push(admissionNumber);
       record.data[ADMISSION_NUMBER_FIELD] = admissionNumber;
       const created = await tx.moduleRecord.create({ data: { module: 'students', title: record.title || 'NEW STUDENT', data: record.data, createdById: req.user.id, schoolId } });
-      await materializeRequirementsForStudent(tx, { schoolId, student: created, userId: req.user.id });
+      await integrateNewStudent(tx, { schoolId, student: created, userId: req.user.id });
       assigned.push(created);
     }
     await tx.auditLog.createMany({ data: assigned.map((record) => ({ userId: req.user.id, action: 'CREATE', entity: 'students', entityId: record.id })) });
@@ -416,7 +416,7 @@ router.post('/:module', async (req, res) => {
       }
       data[ADMISSION_NUMBER_FIELD] = admissionNumber;
       const created = await tx.moduleRecord.create({ data: { module: req.params.module, title, data, createdById: req.user.id, schoolId } });
-      if (req.params.module === 'students') await materializeRequirementsForStudent(tx, { schoolId, student: created, userId: req.user.id });
+      if (req.params.module === 'students') await integrateNewStudent(tx, { schoolId, student: created, userId: req.user.id });
       await tx.auditLog.create({ data: { userId: req.user.id, action: 'CREATE', entity: req.params.module, entityId: created.id, details:{title:created.title,fields:Object.keys(created.data||{})} } });
       return { row: created };
     });
@@ -549,7 +549,8 @@ router.patch('/:module/:id', async (req, res) => {
       const duplicate = proposed && values.some((value) => normalizeAdmissionNumber(value) === normalizeAdmissionNumber(proposed));
       if (duplicate) return { duplicate: true };
       const updated = await tx.moduleRecord.update({ where: { id: existing.id }, data: updateData });
-      await materializeRequirementsForStudent(tx, { schoolId: existing.schoolId, student: updated, userId: req.user.id });
+      await integrateNewStudent(tx, { schoolId: existing.schoolId, student: updated, userId: req.user.id });
+      await resyncStudentAdmission(tx, { schoolId: existing.schoolId, studentRecordId: existing.id, before: existing.data, after: updated.data, userId: req.user.id });
       await tx.recordHistory.create({ data: { recordId: existing.id, userId: req.user.id, action: 'UPDATE', before: { title: existing.title, data: existing.data }, after: { title: updated.title, data: updated.data }, reason: changeReason } });
       await tx.auditLog.create({ data: { userId: req.user.id, action: 'UPDATE', entity: req.params.module, entityId: updated.id, details:{fields:Object.keys(parsed.data.data||{}),titleChanged:Boolean(parsed.data.title)} } });
       return { row: updated };

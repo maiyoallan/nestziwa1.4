@@ -1,4 +1,4 @@
-﻿CREATE TABLE "StockCount" (
+CREATE TABLE "StockCount" (
     "id" TEXT NOT NULL,
     "schoolId" TEXT NOT NULL,
     "itemId" TEXT NOT NULL,

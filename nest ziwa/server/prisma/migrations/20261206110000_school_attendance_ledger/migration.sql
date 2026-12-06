@@ -1,4 +1,4 @@
-﻿CREATE TABLE "SchoolAttendance" (
+CREATE TABLE "SchoolAttendance" (
   "id" TEXT NOT NULL,
   "schoolId" TEXT NOT NULL,
   "studentRecordId" TEXT NOT NULL,
