@@ -45,6 +45,32 @@ test('manual payment endpoints resolve an assigned school instead of the default
   assert.match(code, /module:'students',schoolId:school\.id/);
 });
 
+test('contribution requirements, generated expectations, and student roster stay school-scoped', async () => {
+  const routes = await source('routes/payments.js');
+  const service = await source('services/contributionRequirements.js');
+  const records = await source('routes/records.js');
+  const imports = await source('routes/imports.js');
+  assert.match(routes, /inKindRequirement\.findMany\(\{where:\{schoolId:school\.id\}/);
+  assert.match(routes, /inKindRequirement\.create\(\{data:\{schoolId:school\.id/);
+  assert.match(routes, /where:\{id:current\.id,schoolId:school\.id,status:'DRAFT'\}/);
+  assert.match(routes, /where:\{id:req\.params\.id,schoolId:school\.id,status:'DRAFT'\}/);
+  assert.match(routes, /module:'students',schoolId:school\.id,deletedAt:null/);
+  assert.match(service, /where: \{ schoolId, status: 'APPLIED' \}/);
+  assert.match(service, /where: \{ schoolId, studentRecordId: student\.id/);
+  assert.match(records, /materializeRequirementsForStudent\(tx, \{ schoolId, student:/);
+  assert.match(imports, /materializeRequirementsForStudent\(tx, \{ schoolId: row\.batch\.schoolId/);
+});
+
+test('in-kind valuation is kept out of monetary student fee balances', async () => {
+  const ledger = await source('utils/feeAllocation.js');
+  const accounting = await source('routes/accounting.js');
+  const payments = await source('routes/payments.js');
+  assert.match(ledger, /data\['In-kind item'\].*Method.*IN-KIND/);
+  assert.match(accounting, /data\['In-kind item'\].*Method.*IN-KIND/);
+  assert.match(accounting, /\['4200','In-kind Contribution Income','REVENUE'\]/);
+  assert.match(payments, /contributionIncome\.id,credit:Number\(payment\.inKindValue\)/);
+});
+
 test('accounting student balances and bank matching are restricted to the active school', async () => {
   const code = await source('routes/accounting.js');
   assert.match(code, /router\.get\('\/student-balances',async\(req,res\)=>\{\s*const school=await currentSchool\(req\),schoolId=school\.id/);

@@ -29,3 +29,11 @@ test('excludes cancelled charges and void payments and clamps overpaid allocatio
   assert.equal(feeAllocationBalance(buckets, 'TRANSPORT'), 0);
   assert.equal(buckets.TRANSPORT.paid, 250);
 });
+
+test('verified in-kind contribution value never reduces a monetary fee allocation', () => {
+  const buckets = emptyFeeBuckets();
+  addFeeLedgerRow(buckets, { module: 'fees', data: { 'Fee type': 'OTHER_FEES', Amount: 1000 } });
+  addFeeLedgerRow(buckets, { module: 'payments', data: { 'Fee type': 'OTHER_FEES', Amount: 500, Method: 'IN-KIND', 'In-kind item': 'MAIZE', 'Verification status': 'VERIFIED_BALANCED' } });
+  assert.equal(feeAllocationBalance(buckets, 'OTHER_FEES'), 1000);
+  assert.equal(buckets.OTHER_FEES.paid, 0);
+});

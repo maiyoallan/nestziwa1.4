@@ -25,8 +25,9 @@ export function emptyFeeBuckets() {
 }
 
 export function addFeeLedgerRow(buckets, row) {
-  const bucket = buckets[feeAllocationForRecord(row)];
   const data = row?.data || {};
+  if (row?.module === 'payments' && (data['In-kind item'] || String(data.Method || '').trim().toUpperCase() === 'IN-KIND')) return;
+  const bucket = buckets[feeAllocationForRecord(row)];
   const amount = Number(data['Amount (KES)'] ?? data.Amount ?? 0);
   if (!Number.isFinite(amount) || amount < 0) return;
   const status = String(data.Status || '').toUpperCase();

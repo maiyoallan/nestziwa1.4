@@ -79,6 +79,7 @@ model User {
   raisedPaymentConcerns PaymentConcern[] @relation("ConcernCreator")
   resolvedPaymentConcerns PaymentConcern[] @relation("ConcernResolver")
   createdInKindPledges InKindPledge[] @relation("PledgeCreator")
+  createdInKindRequirements InKindRequirement[] @relation("InKindRequirementCreator")
   recordedInKindMovements InKindMovement[] @relation("MovementRecorder")
   createdStockItems StockItem[] @relation("StockItemCreator")
   recordedStockMovements StockMovement[] @relation("StockMovementRecorder")
@@ -548,6 +549,7 @@ model School {
   payments PaymentTransaction[]
   paymentConcerns PaymentConcern[]
   inKindPledges InKindPledge[]
+  inKindRequirements InKindRequirement[]
   inKindMovements InKindMovement[]
   paymentPrompts PaymentPrompt[]
   salaryRuns SalaryRun[]
@@ -856,6 +858,7 @@ model InKindPledge {
   schoolId String
   studentRecordId String
   createdById String
+  requirementId String?
   admissionNumber String
   className String
   item InKindItem
@@ -870,8 +873,32 @@ model InKindPledge {
   school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
   studentRecord ModuleRecord @relation(fields: [studentRecordId], references: [id], onDelete: Restrict)
   createdBy User @relation("PledgeCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  requirement InKindRequirement? @relation(fields: [requirementId], references: [id], onDelete: Restrict)
+  @@unique([requirementId, studentRecordId])
   @@index([schoolId, className, item])
   @@index([admissionNumber, item])
+}
+
+model InKindRequirement {
+  id String @id @default(cuid())
+  schoolId String
+  createdById String
+  item InKindItem
+  className String @default("*")
+  quantity Decimal @db.Decimal(14,3)
+  unit String
+  period String
+  unitValue Decimal? @db.Decimal(14,2)
+  dueAt DateTime?
+  status String @default("DRAFT")
+  appliedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  createdBy User @relation("InKindRequirementCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  pledges InKindPledge[]
+  @@unique([schoolId, className, item, unit, period])
+  @@index([schoolId, status, period])
 }
 
 model InKindMovement {

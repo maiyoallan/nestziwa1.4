@@ -50,10 +50,10 @@ export async function createStagedPayment({school,userId,input,recordTitle='STUD
 
   const allocation=['TUITION','TRANSPORT','OTHER_FEES'].includes(String(input.allocation||input.data?.['Fee type']||'').toUpperCase())?String(input.allocation||input.data?.['Fee type']||'').toUpperCase():'TUITION';
   const rawItem=String(input.item||input.data?.['In-kind item']||'').trim().toUpperCase().replace(/[ -]+/g,'_');
-  const item=IN_KIND_ITEMS.includes(rawItem)?rawItem:null;
-  const quantity=Number(input.quantity??input.data?.Quantity);
-  const unit=String(input.unit||input.data?.Unit||'').trim().toUpperCase();
-  const unitValueInput=input.unitValue??input.data?.['Unit value (KES)'];
+  const item=channel==='IN_KIND'&&IN_KIND_ITEMS.includes(rawItem)?rawItem:null;
+  const quantity=channel==='IN_KIND'?Number(input.quantity??input.data?.Quantity):Number.NaN;
+  const unit=channel==='IN_KIND'?String(input.unit||input.data?.Unit||'').trim().toUpperCase():'';
+  const unitValueInput=channel==='IN_KIND'?(input.unitValue??input.data?.['Unit value (KES)']):null;
   const unitValue=unitValueInput===''||unitValueInput==null?null:Number(unitValueInput);
   const cashInput=input.cashAmount??input.data?.['Cash amount'];
   const cashAmount=money(cashInput==null||cashInput===''?(channel==='CASH'?input.amount??input.data?.['Amount (KES)']??input.data?.Amount:0):cashInput);

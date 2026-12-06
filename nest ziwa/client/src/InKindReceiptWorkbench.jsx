@@ -7,6 +7,7 @@ const blankReceipt = () => ({ studentRecordId: '', item: '', quantity: '', unit:
 
 export default function InKindReceiptWorkbench({ request }) {
   const [students, setStudents] = useState([]);
+  const [requirements, setRequirements] = useState([]);
   const [receipt, setReceipt] = useState(blankReceipt);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -16,8 +17,8 @@ export default function InKindReceiptWorkbench({ request }) {
 
   useEffect(() => {
     let active = true;
-    requestRef.current('/payments/in-kind/roster').then(result => {
-      if (active) setStudents(result.records || []);
+    Promise.all([requestRef.current('/payments/in-kind/roster'), requestRef.current('/payments/in-kind/requirements')]).then(([roster, configured]) => {
+      if (active) { setStudents(roster.records || []); setRequirements(configured.requirements || []); }
     }).catch(err => { if (active) setError(err.message || 'Student roster could not be loaded.'); });
     return () => { active = false; };
   }, []);
@@ -27,13 +28,19 @@ export default function InKindReceiptWorkbench({ request }) {
     setBusy(true); setError(''); setMessage('');
     try {
       await requestRef.current('/payments', { method: 'POST', disableOfflineQueue: true, body: JSON.stringify({
-        ...receipt, channel: 'IN_KIND', allocation: 'OTHER_FEES', quantity: Number(receipt.quantity), idempotencyKey: makeKey()
+        ...receipt, channel: 'IN_KIND', allocation: 'OTHER_FEES', quantity: Number(receipt.quantity), ...(defaultUnitValue == null ? {} : { unitValue: defaultUnitValue }), idempotencyKey: makeKey()
       }) });
       setReceipt(blankReceipt());
       setMessage('Receipt recorded and sent for finance verification. Stock is updated only after approval.');
     } catch (err) { setError(err.message || 'The contribution receipt could not be recorded.'); }
     finally { setBusy(false); }
   }
+
+  const selectedStudent = students.find(student => student.id === receipt.studentRecordId);
+  const matchingRequirements = requirements.filter(row => row.status === 'APPLIED' && row.item === receipt.item && row.unit === receipt.unit && (row.className === '*' || row.className === selectedStudent?.className));
+  const specificRequirement = matchingRequirements.find(row => row.className === selectedStudent?.className);
+  const applicableRequirement = specificRequirement || matchingRequirements.find(row => row.className === '*');
+  const defaultUnitValue = applicableRequirement?.unitValue == null ? null : Number(applicableRequirement.unitValue);
 
   return <section className="student-related-panel" aria-labelledby="in-kind-receipt-title">
     <h3 id="in-kind-receipt-title"><PackageCheck size={17}/> Record student contribution receipt</h3>
@@ -47,6 +54,7 @@ export default function InKindReceiptWorkbench({ request }) {
         <label>Delivery note reference<input required maxLength={140} value={receipt.deliveryReference} onChange={event => setReceipt(current => ({ ...current, deliveryReference: event.target.value }))}/></label>
         <label>Remarks<input maxLength={1000} value={receipt.explanation} onChange={event => setReceipt(current => ({ ...current, explanation: event.target.value }))}/></label>
       </div>
+      <p className="field-help">{defaultUnitValue == null ? 'No item value is configured for this class, item, and unit; receipt will be tracked by quantity only.' : `Configured equivalent: KES ${defaultUnitValue.toFixed(2)} per ${receipt.unit}.`}</p>
       <button className="primary-btn" disabled={busy || !students.length}>{busy ? 'Recording…' : 'Record for verification'}</button>
     </form>
     {error && <div className="alert" role="alert">{error}</div>}

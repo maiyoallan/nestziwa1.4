@@ -1,7 +1,7 @@
 export const PERMISSIONS = {
   SYSTEM_OWNER: '*',
   SYSTEM_ADMIN: ['users:*','settings:*','audit:*','records:*','finance:*','contributions:*','imports:*'],
-  HEADTEACHER: ['users:view','settings:view','audit:view','records:*','finance:view','finance:approve','contributions:view','contributions:receive','imports:*'],
+  HEADTEACHER: ['users:view','settings:view','audit:view','records:*','finance:view','finance:approve','contributions:view','contributions:receive','contributions:configure','imports:*'],
   DEPUTY_HEADTEACHER: ['records:*','finance:view','finance:approve','imports:view','imports:forward'],
   BURSAR: ['records:view','records:edit','finance:*','contributions:*','imports:*','audit:view'],
   ADMISSIONS: ['records:students:*','records:guardians:*','records:documents:*','imports:view'],
@@ -13,7 +13,7 @@ export const PERMISSIONS = {
   DRIVER: ['records:transport:view-assigned'],
   PARENT: ['student-portal:*','parent-portal:*'],
   STUDENT: ['student-portal:own'],
-  DIRECTOR: ['schools:*','finance:view','audit:view','reports:*','imports:view','imports:forward']
+  DIRECTOR: ['schools:*','finance:view','contributions:view','contributions:configure','audit:view','reports:*','imports:view','imports:forward']
 };
 
 export function roleCan(role, permission) {

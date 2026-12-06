@@ -67,9 +67,15 @@ async function financialSummary(record, schoolId) {
     const itemMovements = movements.filter(row => row.item === item);
     const units = [...new Set([...itemPledges.map(row => row.unit), ...itemMovements.map(row => row.unit)])];
     return { item, units: units.map(unit => {
-      const pledged = itemPledges.filter(row => row.unit === unit).reduce((sum, row) => sum + Number(row.quantity), 0);
-      const received = itemMovements.filter(row => row.unit === unit).reduce((sum, row) => sum + Number(row.quantity), 0);
-      return { unit, pledged, received, balance: pledged - received, receivedValue: itemMovements.filter(row => row.unit === unit).reduce((sum, row) => sum + Number(row.totalValue), 0) };
+      const expectedRows = itemPledges.filter(row => row.unit === unit);
+      const receivedRows = itemMovements.filter(row => row.unit === unit);
+      const pledged = expectedRows.reduce((sum, row) => sum + Number(row.quantity), 0);
+      const received = receivedRows.reduce((sum, row) => sum + Number(row.quantity), 0);
+      const expectedValue = expectedRows.length && expectedRows.every(row => row.unitValue != null)
+        ? expectedRows.reduce((sum, row) => sum + Number(row.quantity) * Number(row.unitValue), 0) : null;
+      const receivedValue = receivedRows.length && receivedRows.every(row => row.unitValue != null)
+        ? receivedRows.reduce((sum, row) => sum + Number(row.totalValue), 0) : null;
+      return { unit, pledged, received, balance: pledged - received, expectedValue, receivedValue, valueBalance: expectedValue == null || receivedValue == null ? null : expectedValue - receivedValue };
     }) };
   });
   return {
