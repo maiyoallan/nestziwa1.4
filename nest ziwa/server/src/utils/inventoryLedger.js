@@ -19,6 +19,22 @@ export function inKindStockItemCode(item, unit) {
   return `INKIND-${itemPart}-${unitPart}`.slice(0, 40);
 }
 
+export function calculateStockCount(expected, counted) {
+  if (!isValidStockQuantity(expected, { allowZero: true }) || !isValidStockQuantity(counted, { allowZero: true })) {
+    throw new Error('Expected and counted stock values must be non-negative with at most three decimal places.');
+  }
+  const expectedMilli = Math.round(expected * 1000);
+  const countedMilli = Math.round(counted * 1000);
+  const varianceMilli = countedMilli - expectedMilli;
+  return {
+    expected: expectedMilli / 1000,
+    counted: countedMilli / 1000,
+    variance: varianceMilli / 1000,
+    direction: varianceMilli > 0 ? 'IN' : varianceMilli < 0 ? 'OUT' : null,
+    quantity: Math.abs(varianceMilli) / 1000,
+  };
+}
+
 export function nextStockBalance(current, quantity, direction) {
   if (!Number.isFinite(current) || !isValidStockQuantity(quantity)) throw new Error('Stock quantities must be positive values with at most three decimal places.');
   const currentMilli = Math.round(current * 1000);

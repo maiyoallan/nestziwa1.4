@@ -172,6 +172,25 @@ test('inventory restore is school-scoped and reconciles balance from the immutab
   assert.match(client, /Restore & reconcile/);
 });
 
+test('physical stock variances require independent approval and create one linked ledger adjustment', async () => {
+  const schema = await readFile(path.resolve(here, '..', 'prisma', 'schema.prisma'), 'utf8');
+  const migration = await readFile(path.resolve(here, '..', 'prisma', 'migrations', '20261206170000_stock_count_approval', 'migration.sql'), 'utf8');
+  const inventory = await source('routes/inventory.js');
+  const client = await readFile(path.resolve(here, '..', '..', 'client', 'src', 'InventoryWorkbench.jsx'), 'utf8');
+  assert.match(schema, /model StockCount/);
+  assert.match(schema, /sourceStockCountId String\? @unique/);
+  assert.match(migration, /StockMovement_sourceStockCountId_fkey/);
+  assert.match(inventory, /router\.post\('\/items\/:itemId\/counts'/);
+  assert.match(inventory, /COUNT_APPROVER_ROLES = \['SYSTEM_OWNER', 'SYSTEM_ADMIN', 'HEADTEACHER'\]/);
+  assert.match(inventory, /A different authorized person must approve this physical count/);
+  assert.match(inventory, /sourceStockCountId: count\.id/);
+  assert.match(inventory, /status: 'STALE'/);
+  assert.match(inventory, /action: 'APPROVE_STOCK_COUNT'/);
+  assert.match(inventory, /movementType: z\.enum\(\['RECEIPT', 'ISSUE'\]\)/);
+  assert.match(client, /Approve & adjust/);
+  assert.match(client, /Record physical count/);
+});
+
 test('MFA recovery routes consume hashed codes once and admin reset revokes sessions', async () => {
   const auth = await source('routes/auth.js');
   const users = await source('routes/users.js');

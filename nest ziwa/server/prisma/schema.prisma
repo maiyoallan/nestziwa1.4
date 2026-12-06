@@ -80,6 +80,8 @@ model User {
   recordedInKindMovements InKindMovement[] @relation("MovementRecorder")
   createdStockItems StockItem[] @relation("StockItemCreator")
   recordedStockMovements StockMovement[] @relation("StockMovementRecorder")
+  createdStockCounts StockCount[] @relation("StockCountRecorder")
+  approvedStockCounts StockCount[] @relation("StockCountApprover")
   paymentPrompts PaymentPrompt[] @relation("PaymentPromptCreator")
   salaryRuns SalaryRun[] @relation("SalaryRunCreator")
   confirmedSalaryRuns SalaryRun[] @relation("SalaryRunConfirmer")
@@ -525,6 +527,7 @@ model School {
   attendanceEntries SchoolAttendance[]
   stockItems StockItem[]
   stockMovements StockMovement[]
+  stockCounts StockCount[]
 }
 
 model StockItem {
@@ -543,6 +546,7 @@ model StockItem {
   school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
   createdBy User @relation("StockItemCreator", fields: [createdById], references: [id], onDelete: Restrict)
   movements StockMovement[]
+  counts StockCount[]
   @@unique([schoolId, itemCode])
   @@index([schoolId, archivedAt, name])
 }
@@ -553,6 +557,7 @@ model StockMovement {
   itemId String
   sourceRecordId String?
   sourceInKindMovementId String? @unique
+  sourceStockCountId String? @unique
   movementType String
   direction String
   quantity Decimal @db.Decimal(14,3)
@@ -564,10 +569,35 @@ model StockMovement {
   item StockItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
   sourceRecord ModuleRecord? @relation("ProcurementStockMovements", fields: [sourceRecordId], references: [id], onDelete: Restrict)
   sourceInKindMovement InKindMovement? @relation("InKindStockMovement", fields: [sourceInKindMovementId], references: [id], onDelete: Restrict)
+  sourceStockCount StockCount? @relation(fields: [sourceStockCountId], references: [id], onDelete: Restrict)
   recordedBy User @relation("StockMovementRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
   @@unique([schoolId, referenceCode])
   @@index([schoolId, itemId, createdAt])
   @@index([schoolId, sourceRecordId])
+}
+
+model StockCount {
+  id String @id @default(cuid())
+  schoolId String
+  itemId String
+  expectedQuantity Decimal @db.Decimal(14,3)
+  countedQuantity Decimal @db.Decimal(14,3)
+  variance Decimal @db.Decimal(14,3)
+  reason String
+  reviewNote String?
+  status String @default("PENDING")
+  recordedById String
+  approvedById String?
+  approvedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  item StockItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  recordedBy User @relation("StockCountRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+  approvedBy User? @relation("StockCountApprover", fields: [approvedById], references: [id], onDelete: Restrict)
+  movement StockMovement?
+  @@index([schoolId, status, createdAt])
+  @@index([schoolId, itemId, createdAt])
 }
 
 model SchoolAttendance {

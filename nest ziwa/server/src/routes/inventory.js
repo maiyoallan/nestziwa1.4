@@ -2,11 +2,12 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../db.js';
 import { resolveRequestSchool } from '../utils/schoolScope.js';
-import { calculateProcurementReceipt, isValidStockQuantity, nextStockBalance, stockMovementError } from '../utils/inventoryLedger.js';
+import { calculateProcurementReceipt, calculateStockCount, isValidStockQuantity, nextStockBalance, stockMovementError } from '../utils/inventoryLedger.js';
 
 const router = Router();
 const READ_ROLES = ['SYSTEM_OWNER', 'SYSTEM_ADMIN', 'HEADTEACHER', 'BURSAR', 'STOREKEEPER', 'DIRECTOR'];
 const WRITE_ROLES = ['SYSTEM_OWNER', 'SYSTEM_ADMIN', 'HEADTEACHER', 'STOREKEEPER'];
+const COUNT_APPROVER_ROLES = ['SYSTEM_OWNER', 'SYSTEM_ADMIN', 'HEADTEACHER'];
 const itemInput = z.object({
   itemCode: z.string().trim().min(1).max(40),
   name: z.string().trim().min(2).max(120),
@@ -16,7 +17,7 @@ const itemInput = z.object({
   openingQuantity: z.number().finite().min(0).max(999999999.999).default(0),
 }).refine(data => isValidStockQuantity(data.reorderLevel, { allowZero: true }) && isValidStockQuantity(data.openingQuantity, { allowZero: true }), { message: 'Quantity values can have up to three decimal places.' });
 const movementInput = z.object({
-  movementType: z.enum(['RECEIPT', 'ISSUE', 'ADJUSTMENT']),
+  movementType: z.enum(['RECEIPT', 'ISSUE']),
   direction: z.enum(['IN', 'OUT']),
   quantity: z.number().finite().positive().max(999999999.999),
   referenceCode: z.string().trim().min(2).max(80),
@@ -28,6 +29,8 @@ const procurementReceiptInput = z.object({
   referenceCode: z.string().trim().min(2).max(80),
   note: z.string().trim().max(500).optional().default(''),
 }).refine(data => isValidStockQuantity(data.quantity), { message: 'Quantity must be positive and use at most three decimal places.' });
+const stockCountInput = z.object({ countedQuantity: z.number().finite().min(0).max(999999999.999), reason: z.string().trim().min(3).max(240) })
+  .refine(data => isValidStockQuantity(data.countedQuantity, { allowZero: true }), { message: 'Counted quantity must use at most three decimal places.' });
 const jsonItem = item => ({ ...item, reorderLevel: Number(item.reorderLevel), currentQuantity: Number(item.currentQuantity) });
 const jsonMovement = movement => ({ ...movement, quantity: Number(movement.quantity) });
 
@@ -87,7 +90,7 @@ router.post('/items', async (req, res) => {
 router.post('/items/:itemId/movements', async (req, res) => {
   if (!requireRole(req, res, WRITE_ROLES)) return;
   const parsed = movementInput.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ message: 'Enter a valid movement type, direction, positive quantity, and unique reference.' });
+  if (!parsed.success) return res.status(400).json({ message: 'Enter a receipt or issue, positive quantity, and unique reference. Physical count adjustments require independent approval.' });
   const { movementType, direction, quantity, referenceCode, note } = parsed.data;
   const typeError = stockMovementError(movementType, direction);
   if (typeError) return res.status(400).json({ message: typeError });
@@ -114,6 +117,107 @@ router.post('/items/:itemId/movements', async (req, res) => {
     if (error.status) return res.status(error.status).json({ message: error.message });
     throw error;
   }
+});
+
+router.get('/counts', async (req, res) => {
+  if (!requireRole(req, res, READ_ROLES)) return;
+  const school = await resolveRequestSchool(req);
+  const status = ['PENDING', 'APPROVED', 'REJECTED', 'NO_VARIANCE', 'STALE'].includes(String(req.query.status || '').toUpperCase())
+    ? String(req.query.status).toUpperCase() : undefined;
+  const counts = await prisma.stockCount.findMany({
+    where: { schoolId: school.id, ...(status ? { status } : {}) },
+    include: { item: { select: { id: true, itemCode: true, name: true, unit: true } }, recordedBy: { select: { id: true, name: true } }, approvedBy: { select: { id: true, name: true } } },
+    orderBy: { createdAt: 'desc' }, take: 500,
+  });
+  res.json({ counts: counts.map(row => ({ ...row, expectedQuantity: Number(row.expectedQuantity), countedQuantity: Number(row.countedQuantity), variance: Number(row.variance) })) });
+});
+
+router.post('/items/:itemId/counts', async (req, res) => {
+  if (!requireRole(req, res, WRITE_ROLES)) return;
+  const parsed = stockCountInput.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ message: 'Enter the physical quantity and a reason for the stock count.' });
+  const school = await resolveRequestSchool(req);
+  try {
+    const count = await prisma.$transaction(async tx => {
+      const locked = await tx.$queryRaw`SELECT "id" FROM "StockItem" WHERE "id" = ${req.params.itemId} AND "schoolId" = ${school.id} AND "archivedAt" IS NULL FOR UPDATE`;
+      if (!locked.length) throw Object.assign(new Error('Active inventory item not found in this school.'), { status: 404 });
+      const item = await tx.stockItem.findUnique({ where: { id: req.params.itemId } });
+      const physical = calculateStockCount(Number(item.currentQuantity), parsed.data.countedQuantity);
+      const saved = await tx.stockCount.create({ data: {
+        schoolId: school.id, itemId: item.id, expectedQuantity: physical.expected,
+        countedQuantity: physical.counted, variance: physical.variance, reason: parsed.data.reason,
+        status: physical.variance === 0 ? 'NO_VARIANCE' : 'PENDING', recordedById: req.user.id,
+      }, include: { item: { select: { id: true, itemCode: true, name: true, unit: true } }, recordedBy: { select: { id: true, name: true } } } });
+      await tx.auditLog.create({ data: { schoolId: school.id, userId: req.user.id, action: 'RECORD_STOCK_COUNT', entity: 'StockCount', entityId: saved.id, details: { itemId: item.id, expectedQuantity: physical.expected, countedQuantity: physical.counted, variance: physical.variance, status: saved.status, reason: parsed.data.reason } } });
+      return saved;
+    }, { isolationLevel: 'Serializable' });
+    res.status(201).json({ count: { ...count, expectedQuantity: Number(count.expectedQuantity), countedQuantity: Number(count.countedQuantity), variance: Number(count.variance) } });
+  } catch (error) {
+    if (error.code === 'P2034') return res.status(409).json({ message: 'The stock balance changed during the count. Reload it and record the physical count again.' });
+    if (error.status) return res.status(error.status).json({ message: error.message });
+    throw error;
+  }
+});
+
+router.post('/counts/:countId/approve', async (req, res) => {
+  if (!requireRole(req, res, COUNT_APPROVER_ROLES)) return;
+  const school = await resolveRequestSchool(req);
+  try {
+    const result = await prisma.$transaction(async tx => {
+      const lockedCount = await tx.$queryRaw`SELECT "id" FROM "StockCount" WHERE "id" = ${req.params.countId} AND "schoolId" = ${school.id} AND "status" = 'PENDING' FOR UPDATE`;
+      if (!lockedCount.length) return { missing: true };
+      const count = await tx.stockCount.findUnique({ where: { id: req.params.countId } });
+      if (count.recordedById === req.user.id) throw Object.assign(new Error('A different authorized person must approve this physical count.'), { status: 403 });
+      const lockedItem = await tx.$queryRaw`SELECT "id" FROM "StockItem" WHERE "id" = ${count.itemId} AND "schoolId" = ${school.id} AND "archivedAt" IS NULL FOR UPDATE`;
+      if (!lockedItem.length) throw Object.assign(new Error('The counted inventory item is unavailable or archived.'), { status: 409 });
+      const item = await tx.stockItem.findUnique({ where: { id: count.itemId } });
+      const currentMilli = Math.round(Number(item.currentQuantity) * 1000);
+      const expectedMilli = Math.round(Number(count.expectedQuantity) * 1000);
+      if (currentMilli !== expectedMilli) {
+        const stale = await tx.stockCount.update({ where: { id: count.id }, data: { status: 'STALE' } });
+        await tx.auditLog.create({ data: { schoolId: school.id, userId: req.user.id, action: 'STALE_STOCK_COUNT', entity: 'StockCount', entityId: count.id, details: { expectedQuantity: expectedMilli / 1000, actualQuantity: currentMilli / 1000 } } });
+        return { stale };
+      }
+      const physical = calculateStockCount(currentMilli / 1000, Number(count.countedQuantity));
+      if (!physical.variance) throw Object.assign(new Error('This count has no variance to approve.'), { status: 409 });
+      const next = nextStockBalance(currentMilli / 1000, physical.quantity, physical.direction);
+      const movement = await tx.stockMovement.create({ data: {
+        schoolId: school.id, itemId: item.id, sourceStockCountId: count.id,
+        movementType: 'ADJUSTMENT', direction: physical.direction, quantity: physical.quantity, referenceCode: `COUNT-${count.id}`,
+        note: `Approved physical count: ${count.reason}`, recordedById: req.user.id,
+      } });
+      await tx.stockItem.update({ where: { id: item.id }, data: { currentQuantity: next } });
+      const approved = await tx.stockCount.update({ where: { id: count.id }, data: { status: 'APPROVED', approvedById: req.user.id, approvedAt: new Date() } });
+      await tx.auditLog.create({ data: { schoolId: school.id, userId: req.user.id, action: 'APPROVE_STOCK_COUNT', entity: 'StockCount', entityId: count.id, details: { itemId: item.id, movementId: movement.id, expectedQuantity: currentMilli / 1000, countedQuantity: physical.counted, variance: physical.variance, recorderId: count.recordedById } } });
+      return { approved, movement };
+    }, { isolationLevel: 'Serializable' });
+    if (result.missing) return res.status(404).json({ message: 'Pending physical count not found in this school.' });
+    if (result.stale) return res.status(409).json({ message: 'The recorded balance changed after this count. A new physical count is required.', count: result.stale });
+    res.json({ count: result.approved, movement: jsonMovement(result.movement) });
+  } catch (error) {
+    if (error.code === 'P2002') return res.status(409).json({ message: 'This count already has a stock movement.' });
+    if (error.code === 'P2034') return res.status(409).json({ message: 'This count or stock balance changed concurrently. Reload and retry.' });
+    if (error.status) return res.status(error.status).json({ message: error.message });
+    throw error;
+  }
+});
+
+router.post('/counts/:countId/reject', async (req, res) => {
+  if (!requireRole(req, res, COUNT_APPROVER_ROLES)) return;
+  const reason = z.string().trim().min(3).max(240).safeParse(req.body?.reason);
+  if (!reason.success) return res.status(400).json({ message: 'Provide a reason for rejecting this stock count.' });
+  const school = await resolveRequestSchool(req);
+  const result = await prisma.$transaction(async tx => {
+    const locked = await tx.$queryRaw`SELECT "id" FROM "StockCount" WHERE "id" = ${req.params.countId} AND "schoolId" = ${school.id} AND "status" = 'PENDING' FOR UPDATE`;
+    if (!locked.length) return null;
+    const count = await tx.stockCount.findUnique({ where: { id: req.params.countId } });
+    if (count.recordedById === req.user.id) throw Object.assign(new Error('A different authorized person must review this physical count.'), { status: 403 });
+    const updated = await tx.stockCount.update({ where: { id: count.id }, data: { status: 'REJECTED', approvedById: req.user.id, approvedAt: new Date(), reviewNote: reason.data } });
+    await tx.auditLog.create({ data: { schoolId: school.id, userId: req.user.id, action: 'REJECT_STOCK_COUNT', entity: 'StockCount', entityId: count.id, details: { itemId: count.itemId, reviewReason: reason.data } } });
+    return updated;
+  });
+  if (!result) return res.status(404).json({ message: 'Pending physical count not found in this school.' });
+  res.json({ count: result });
 });
 
 router.post('/procurement/:recordId/receive', async (req, res) => {

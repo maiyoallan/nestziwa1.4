@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateProcurementReceipt, inKindStockItemCode, isValidStockQuantity, nextStockBalance, stockMovementError } from '../src/utils/inventoryLedger.js';
+import { calculateProcurementReceipt, calculateStockCount, inKindStockItemCode, isValidStockQuantity, nextStockBalance, stockMovementError } from '../src/utils/inventoryLedger.js';
 
 test('stock quantities accept non-negative values up to three decimal places', () => {
   assert.equal(isValidStockQuantity(0, { allowZero: true }), true);
@@ -30,4 +30,11 @@ test('procurement receipts support partial delivery and stop at the ordered quan
 test('in-kind stock item codes are stable, normalized and include the unit', () => {
   assert.equal(inKindStockItemCode('REAM_PAPER', 'ream'), 'INKIND-REAM-PAPER-REAM');
   assert.notEqual(inKindStockItemCode('MAIZE', 'BAG'), inKindStockItemCode('MAIZE', 'KG'));
+});
+
+test('physical counts calculate exact millesimal variances and direction', () => {
+  assert.deepEqual(calculateStockCount(10.125, 8.5), { expected: 10.125, counted: 8.5, variance: -1.625, direction: 'OUT', quantity: 1.625 });
+  assert.deepEqual(calculateStockCount(0, 0), { expected: 0, counted: 0, variance: 0, direction: null, quantity: 0 });
+  assert.deepEqual(calculateStockCount(2, 2.001), { expected: 2, counted: 2.001, variance: 0.001, direction: 'IN', quantity: 0.001 });
+  assert.throws(() => calculateStockCount(1, 0.0001));
 });
