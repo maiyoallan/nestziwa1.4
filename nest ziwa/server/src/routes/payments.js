@@ -11,6 +11,7 @@ import { canAccessPaymentRoute } from '../utils/contributionAccess.js';
 import { roleCan } from '../config/permissions.js';
 import { contributionRequirementsOverlap, hasManualContributionExpectation, studentMatchesContributionRequirement } from '../utils/contributionRequirements.js';
 import { inKindStockItemCode, isValidStockQuantity, nextStockBalance } from '../utils/inventoryLedger.js';
+import { applyPaymentToCharges } from '../utils/paymentApplications.js';
 
 const router=Router();
 const financeRoles=['SYSTEM_ADMIN','HEADTEACHER','BURSAR','DIRECTOR'];
@@ -41,7 +42,7 @@ router.get('/class-parent-contacts',async(req,res)=>{
 
 router.get('/',async(req,res)=>{
   try{const school=await paymentSchool(req);const where={schoolId:school.id};if(req.query.status)where.status=String(req.query.status);if(req.query.className)where.className=String(req.query.className).toUpperCase();if(req.query.item)where.item=String(req.query.item).toUpperCase();
-    const [payments,concerns]=await Promise.all([prisma.paymentTransaction.findMany({where,include:{studentRecord:{select:{title:true,data:true}},paymentRecord:{select:{id:true,title:true}},concerns:{where:{status:'OPEN'},orderBy:{createdAt:'desc'},take:5}},orderBy:{createdAt:'desc'},take:500}),prisma.paymentConcern.count({where:{schoolId:school.id,status:'OPEN'}})]);
+    const [payments,concerns]=await Promise.all([prisma.paymentTransaction.findMany({where,include:{studentRecord:{select:{title:true,data:true}},paymentRecord:{select:{id:true,title:true}},applications:{include:{feeRecord:{select:{id:true,title:true}}},orderBy:{createdAt:'asc'}},concerns:{where:{status:'OPEN'},orderBy:{createdAt:'desc'},take:5}},orderBy:{createdAt:'desc'},take:500}),prisma.paymentConcern.count({where:{schoolId:school.id,status:'OPEN'}})]);
     res.json({school,payments,openConcerns:concerns});
   }catch(error){handleError(res,error);}
 });
@@ -145,6 +146,11 @@ router.post('/:id/verify',async(req,res)=>{
     }
 
     const result=await prisma.$transaction(async tx=>{
+      const admission=String(payment.admissionNumber||'').trim().toUpperCase();
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${school.id}), hashtext(${`fee-application:${admission}:${payment.allocation}`}))`;
+      await tx.$queryRaw`SELECT "id" FROM "PaymentTransaction" WHERE "id" = ${payment.id} AND "schoolId" = ${school.id} FOR UPDATE`;
+      const currentPayment=await tx.paymentTransaction.findFirst({where:{id:payment.id,schoolId:school.id},select:{status:true}});
+      if(currentPayment?.status==='VERIFIED_BALANCED')throw Object.assign(new Error('This payment was verified by another request and cannot be posted again.'),{status:409});
       await ensureSchoolAndChart(tx,school);
       let journal=null;const amount=Number(payment.amount),cashAmount=payment.item?Number(payment.cashAmount):amount;
       if(amount>0){
@@ -158,6 +164,16 @@ router.post('/:id/verify',async(req,res)=>{
       const paymentData={...(payment.paymentRecord?.data||{}),'Transaction code':transactionCode||'','Reference':statementReference||transactionCode||payment.deliveryReference||'','Verification status':'VERIFIED_BALANCED',Status:'PAID','Verification note':parsed.data.verificationNote||'','Fee type':payment.allocation};
       if(payment.paymentRecordId)await tx.moduleRecord.update({where:{id:payment.paymentRecordId},data:{data:paymentData}});
       else throw Object.assign(new Error('Linked payment record is missing.'),{status:409});
+      let applications=[];
+      if(!payment.item&&amount>0){
+        const [charges,priorPayments]=await Promise.all([
+          tx.moduleRecord.findMany({where:{schoolId:school.id,module:'fees',deletedAt:null,OR:[{data:{path:['Student admission number'],equals:admission}},{data:{path:['Admission number'],equals:admission}}]},select:{id:true,module:true,title:true,data:true,createdAt:true}}),
+          tx.moduleRecord.findMany({where:{schoolId:school.id,module:'payments',deletedAt:null,...(payment.paymentRecordId?{id:{not:payment.paymentRecordId}}:{}),OR:[{data:{path:['Student admission number'],equals:admission}},{data:{path:['Admission number'],equals:admission}}]},select:{id:true,module:true,title:true,data:true,createdAt:true}}),
+        ]);
+        const applied=applyPaymentToCharges({charges,priorPayments,paymentAmount:amount,allocation:payment.allocation});
+        applications=applied.applications;
+        if(applications.length)await tx.paymentApplication.createMany({data:applications.map(item=>({schoolId:school.id,paymentId:payment.id,feeRecordId:item.feeRecordId,amount:new Prisma.Decimal(item.amount)}))});
+      }
       if(payment.item){
         const quantity=parsed.data.verifiedQuantity,unit=String(payment.unit||'KG').trim().toUpperCase(),itemName=String(payment.item).replaceAll('_',' ').toUpperCase(),itemCode=inKindStockItemCode(payment.item,unit);
         let stockItem=await tx.stockItem.findFirst({where:{schoolId:school.id,archivedAt:null,unit:{equals:unit,mode:'insensitive'},OR:[{name:{equals:itemName,mode:'insensitive'}},{itemCode:{equals:itemCode,mode:'insensitive'}}]}});
@@ -175,8 +191,8 @@ router.post('/:id/verify',async(req,res)=>{
       }
       const saved=await tx.paymentTransaction.update({where:{id:payment.id},data:{status:'VERIFIED_BALANCED',concern:null,transactionCode,verifiedById:req.user.id,verifiedAt:new Date(),statementReference:statementReference||transactionCode,statementAmount:parsed.data.statementAmount!==undefined?new Prisma.Decimal(parsed.data.statementAmount):null,verifiedQuantity:parsed.data.verifiedQuantity!==undefined?new Prisma.Decimal(parsed.data.verifiedQuantity):null,verificationNote:parsed.data.verificationNote||null,explanation:explanation||null,journalEntryId:journal?.id||null}});
       await tx.paymentConcern.updateMany({where:{paymentId:payment.id,status:'OPEN'},data:{status:'RESOLVED',resolvedById:req.user.id,resolutionNote:parsed.data.verificationNote||'Payment verified and balanced.',resolvedAt:new Date()}});
-      await tx.auditLog.create({data:{userId:req.user.id,action:'VERIFY_STUDENT_PAYMENT',entity:'PaymentTransaction',entityId:payment.id,details:{channel:payment.channel,transactionCode,amount,paymentJournalId:journal?.id||null,item:payment.item,quantity:parsed.data.verifiedQuantity}}});
-      return {payment:saved,journal};
+      await tx.auditLog.create({data:{userId:req.user.id,action:'VERIFY_STUDENT_PAYMENT',entity:'PaymentTransaction',entityId:payment.id,details:{channel:payment.channel,transactionCode,amount,paymentJournalId:journal?.id||null,item:payment.item,quantity:parsed.data.verifiedQuantity,feeApplications:applications,unappliedAmount:Math.max(0,amount-applications.reduce((sum,item)=>sum+item.amount,0))}}});
+      return {payment:saved,journal,applications,unappliedAmount:Math.max(0,amount-applications.reduce((sum,item)=>sum+item.amount,0))};
     });
     res.json(result);
   }catch(error){if(error.code==='P2002')return res.status(409).json({message:'That payment reference has already been recorded. The existing payment remains unchanged.'});handleError(res,error);}

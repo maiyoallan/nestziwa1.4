@@ -349,6 +349,7 @@ model ModuleRecord {
   photo StudentPhoto?
   documents StudentDocumentFile[] @relation("StudentDocumentRecord")
   feePayments PaymentTransaction[] @relation("PaymentStudent")
+  paymentApplications PaymentApplication[]
   verifiedPaymentRecord PaymentTransaction? @relation("PaymentRecord")
   inKindPledges InKindPledge[]
   inKindMovements InKindMovement[]
@@ -595,6 +596,7 @@ model School {
   budgets Budget[]
   directorLinks SchoolLink[]
   payments PaymentTransaction[]
+  paymentApplications PaymentApplication[]
   paymentConcerns PaymentConcern[]
   inKindPledges InKindPledge[]
   inKindRequirements InKindRequirement[]
@@ -881,9 +883,11 @@ model PaymentTransaction {
   journalEntry JournalEntry? @relation(fields: [journalEntryId], references: [id], onDelete: Restrict)
   paymentRecord ModuleRecord? @relation("PaymentRecord", fields: [paymentRecordId], references: [id], onDelete: Restrict)
   concerns PaymentConcern[]
+  applications PaymentApplication[]
   inKindMovement InKindMovement?
   paymentPrompt PaymentPrompt? @relation("PromptSettlement")
   @@unique([schoolId, channel, transactionCode])
+  @@unique([schoolId, id])
   @@index([schoolId, status, createdAt])
   @@index([admissionNumber, createdAt])
 }
@@ -907,6 +911,20 @@ model PaymentConcern {
   resolvedBy User? @relation("ConcernResolver", fields: [resolvedById], references: [id], onDelete: SetNull)
   @@index([schoolId, status, createdAt])
   @@index([transactionCode, channel])
+}
+
+model PaymentApplication {
+  id String @id @default(cuid())
+  schoolId String
+  paymentId String
+  feeRecordId String
+  amount Decimal @db.Decimal(14,2)
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  payment PaymentTransaction @relation(fields: [schoolId, paymentId], references: [schoolId, id], onDelete: Restrict)
+  feeRecord ModuleRecord @relation(fields: [schoolId, feeRecordId], references: [schoolId, id], onDelete: Restrict)
+  @@unique([schoolId, paymentId, feeRecordId])
+  @@index([schoolId, feeRecordId, createdAt])
 }
 
 model InKindPledge {
