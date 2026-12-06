@@ -191,6 +191,29 @@ test('physical stock variances require independent approval and create one linke
   assert.match(client, /Record physical count/);
 });
 
+test('assessment results validate numeric ranges and CBC descriptors and require correction history reasons', async () => {
+  const records = await source('routes/records.js');
+  const modules = await source('config/modules.js');
+  const assessments = await source('utils/academicAssessments.js');
+  const app = await readFile(path.resolve(here, '..', '..', 'client', 'src', 'App.jsx'), 'latin1');
+  const reportCard = await readFile(path.resolve(here, '..', '..', 'client', 'src', 'ReportCardStudio.jsx'), 'utf8');
+  assert.match(modules, /'Assessment framework','Learning area','Strand','Sub-strand'/);
+  assert.match(records, /validateAssessmentData\(parsed\.data\.data, \{ requireIdentity: true \}\)/);
+  assert.match(records, /reason: z\.string\(\)\.trim\(\)\.min\(5\)\.max\(500\)\.optional\(\)/);
+  assert.match(records, /Provide a correction reason of at least five characters/);
+  assert.match(records, /assessment-results/);
+  assert.match(records, /resolveAttendanceStudent\(school\.id, parsed\.data\.data\)/);
+  assert.match(records, /duplicateAssessment: true/);
+  assert.match(assessments, /EE: 'Exceeding Expectations'/);
+  assert.match(assessments, /ME: 'Meeting Expectations'/);
+  assert.match(assessments, /AE: 'Approaching Expectations'/);
+  assert.match(assessments, /BE: 'Below Expectations'/);
+  assert.match(app, /Correction reason<textarea required minLength=\{5\}/);
+  assert.match(reportCard, /CBC achievement/);
+  assert.match(reportCard, /Competency evidence/);
+  assert.ok(reportCard.indexOf('const green=') < reportCard.indexOf('const bars='), 'report colors are initialized before numeric charts render');
+});
+
 test('MFA recovery routes consume hashed codes once and admin reset revokes sessions', async () => {
   const auth = await source('routes/auth.js');
   const users = await source('routes/users.js');

@@ -12,9 +12,10 @@ import { createStagedPayment, normalizeChannel } from '../services/paymentServic
 import { resolveRequestSchool, resolveUserSchoolId, moduleSchoolWhere } from '../utils/schoolScope.js';
 import { ACCOUNT_TOKEN_PURPOSE, createAccountToken, sendAccountLink } from '../services/accountLinks.js';
 import { academicRecordMatchesAssignments, assignmentMatchesStudent, teacherAssignments, teacherCanReadStudent, teacherCanWriteRecord } from '../utils/academicScope.js';
+import { assessmentResultKey, normalizeAssessmentData, validateAssessmentData } from '../utils/academicAssessments.js';
 const router = Router();
 const ADMIN_FOLLOWUP_ROLES = ['BURSAR','HEADTEACHER','SYSTEM_ADMIN','DIRECTOR'];
-const payloadSchema = z.object({ title: z.string().trim().min(1).max(180), data: z.record(z.string(), z.any()) });
+const payloadSchema = z.object({ title: z.string().trim().min(1).max(180), data: z.record(z.string(), z.any()), reason: z.string().trim().min(5).max(500).optional() });
 const clean = value => String(value || '').trim();
 const normalized = value => clean(value).toLocaleLowerCase().replace(/\s+/g, ' ');
 async function schoolClassCatalog(schoolId) {
@@ -347,11 +348,21 @@ router.post('/:module', async (req, res) => {
   if (req.params.module === 'students' && req.user.role === 'BURSAR') return res.status(403).json({ message: 'Bursar student access is read-only.' });
   const parsed = payloadSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'A title and record data are required.' });
+  let assessmentSchoolId;
   if (req.params.module === 'classes') {
     const classData = normalizeClassRegisterData({ ...parsed.data.data, Status: parsed.data.data.Status || 'ACTIVE' });
     const validationErrors = validateClassRegisterData(classData);
     if (validationErrors.length) return res.status(400).json({ message: validationErrors.join(' ') });
     parsed.data.data = classData;
+  }
+  if (req.params.module === 'examinations') {
+    parsed.data.data = normalizeAssessmentData(parsed.data.data);
+    const errors = validateAssessmentData(parsed.data.data, { requireIdentity: true });
+    if (errors.length) return res.status(400).json({ message: errors.join(' ') });
+    const school = await resolveRequestSchool(req);
+    try { await resolveAttendanceStudent(school.id, parsed.data.data); }
+    catch (error) { return res.status(error.status || 400).json({ message: error.message || 'Choose an active student in this class and school.' }); }
+    assessmentSchoolId = school.id;
   }
   if (req.user.role === 'TEACHER') {
     const schoolId = await resolveUserSchoolId(req.user);
@@ -409,7 +420,13 @@ router.post('/:module', async (req, res) => {
     row = result.row;
   } else {
     const createdResult = await prisma.$transaction(async (tx) => {
-      const schoolId = (await resolveRequestSchool(req)).id;
+      const schoolId = assessmentSchoolId || (await resolveRequestSchool(req)).id;
+      if (req.params.module === 'examinations') {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${schoolId}), hashtext('assessment-results'))`;
+        const key = assessmentResultKey(parsed.data.data);
+        const existingResults = await tx.moduleRecord.findMany({ where: { schoolId, module: 'examinations', deletedAt: null }, select: { data: true } });
+        if (existingResults.some(record => assessmentResultKey(record.data || {}) === key)) return { duplicateAssessment: true };
+      }
       if (req.params.module === 'classes' && clean(parsed.data.data.Status).toUpperCase() !== 'INACTIVE') {
         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${schoolId}), hashtext('classes-register'))`;
         const current = await tx.moduleRecord.findMany({ where: { schoolId, module: 'classes', deletedAt: null }, select: { id: true, data: true } });
@@ -419,6 +436,7 @@ router.post('/:module', async (req, res) => {
       await tx.auditLog.create({ data: { userId: req.user.id, action: 'CREATE', entity: req.params.module, entityId: created.id, details:{title:created.title,fields:Object.keys(created.data||{})} } });
       return { row: created };
     });
+    if (createdResult.duplicateAssessment) return res.status(409).json({ message: 'A result already exists for this student, assessment, subject, class, term, and academic year. Edit the existing result instead.' });
     if (createdResult.duplicate) return res.status(409).json({ message: 'An active class with this class, section, stream, and academic year already exists.' });
     row = createdResult.row;
   }
@@ -461,6 +479,22 @@ router.patch('/:module/:id', async (req, res) => {
     }
   }
   if (!existing) return res.status(404).json({ message: 'Record not found.' });
+  const changeReason = parsed.data.reason || null;
+  const { reason: _changeReason, ...recordUpdate } = parsed.data;
+  if (req.params.module === 'examinations') {
+    const mergedAssessment = normalizeAssessmentData({ ...(existing.data || {}), ...(parsed.data.data || {}) });
+    const errors = validateAssessmentData(mergedAssessment);
+    if (errors.length) return res.status(400).json({ message: errors.join(' ') });
+    const changedData = Object.keys(parsed.data.data || {}).some(key => JSON.stringify((existing.data || {})[key]) !== JSON.stringify(parsed.data.data[key]));
+    const changed = changedData || (parsed.data.title !== undefined && parsed.data.title !== existing.title);
+    if (changed && !changeReason) return res.status(400).json({ message: 'Provide a correction reason of at least five characters when changing an assessment result.' });
+    const nextKey = assessmentResultKey(mergedAssessment);
+    if (nextKey && nextKey !== assessmentResultKey(existing.data || {})) {
+      try { await resolveAttendanceStudent(existing.schoolId, mergedAssessment); }
+      catch (error) { return res.status(error.status || 400).json({ message: error.message || 'Choose an active student in this class and school.' }); }
+    }
+    if (parsed.data.data) { parsed.data.data = mergedAssessment; recordUpdate.data = mergedAssessment; }
+  }
   if (req.params.module === 'classes' && parsed.data.data) {
     const classData = normalizeClassRegisterData({ ...existing.data, ...parsed.data.data });
     const validationErrors = validateClassRegisterData(classData);
@@ -490,7 +524,7 @@ router.patch('/:module/:id', async (req, res) => {
     };
     const validationErrors = validateStudentData(studentData, validationOptions);
     if (validationErrors.length) return res.status(400).json({ message: validationErrors.join(' ') });
-    const updateData = { ...parsed.data, ...(parsed.data.title ? { title: parsed.data.title.toUpperCase() } : {}), data: studentData };
+    const updateData = { ...recordUpdate, ...(parsed.data.title ? { title: parsed.data.title.toUpperCase() } : {}), data: studentData };
     const result = await prisma.$transaction(async (tx) => {
       await lockAdmissionNumberSequence(tx, existing.schoolId);
       const values = await getStudentAdmissionNumbers(tx, existing.schoolId, existing.id);
@@ -498,7 +532,7 @@ router.patch('/:module/:id', async (req, res) => {
       const duplicate = proposed && values.some((value) => normalizeAdmissionNumber(value) === normalizeAdmissionNumber(proposed));
       if (duplicate) return { duplicate: true };
       const updated = await tx.moduleRecord.update({ where: { id: existing.id }, data: updateData });
-      await tx.recordHistory.create({ data: { recordId: existing.id, userId: req.user.id, action: 'UPDATE', before: { title: existing.title, data: existing.data }, after: { title: updated.title, data: updated.data }, reason: parsed.data.reason || null } });
+      await tx.recordHistory.create({ data: { recordId: existing.id, userId: req.user.id, action: 'UPDATE', before: { title: existing.title, data: existing.data }, after: { title: updated.title, data: updated.data }, reason: changeReason } });
       await tx.auditLog.create({ data: { userId: req.user.id, action: 'UPDATE', entity: req.params.module, entityId: updated.id, details:{fields:Object.keys(parsed.data.data||{}),titleChanged:Boolean(parsed.data.title)} } });
       return { row: updated };
     });
@@ -506,16 +540,25 @@ router.patch('/:module/:id', async (req, res) => {
     row = result.row;
   } else {
     const updateResult = await prisma.$transaction(async (tx) => {
+      if (req.params.module === 'examinations') {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${existing.schoolId}), hashtext('assessment-results'))`;
+        const key = assessmentResultKey(recordUpdate.data || existing.data || {});
+        if (key) {
+          const current = await tx.moduleRecord.findMany({ where: { schoolId: existing.schoolId, module: 'examinations', deletedAt: null, id: { not: existing.id } }, select: { data: true } });
+          if (current.some(record => assessmentResultKey(record.data || {}) === key)) return { duplicateAssessment: true };
+        }
+      }
       if (req.params.module === 'classes' && clean(parsed.data.data?.Status ?? existing.data?.Status).toUpperCase() !== 'INACTIVE') {
         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${existing.schoolId}), hashtext('classes-register'))`;
         const current = await tx.moduleRecord.findMany({ where: { schoolId: existing.schoolId, module: 'classes', deletedAt: null, id: { not: existing.id } }, select: { id: true, data: true } });
         if (current.some(record => clean(record.data?.Status).toUpperCase() !== 'INACTIVE' && sameClassRegisterKey(record.data, parsed.data.data || existing.data))) return { duplicate: true };
       }
-      const updated = await tx.moduleRecord.update({ where: { id: existing.id }, data: parsed.data });
-      await tx.recordHistory.create({ data: { recordId: existing.id, userId: req.user.id, action: 'UPDATE', before: { title: existing.title, data: existing.data }, after: { title: updated.title, data: updated.data }, reason: parsed.data.reason || null } });
+      const updated = await tx.moduleRecord.update({ where: { id: existing.id }, data: recordUpdate });
+      await tx.recordHistory.create({ data: { recordId: existing.id, userId: req.user.id, action: 'UPDATE', before: { title: existing.title, data: existing.data }, after: { title: updated.title, data: updated.data }, reason: changeReason } });
       await tx.auditLog.create({ data: { userId: req.user.id, action: 'UPDATE', entity: req.params.module, entityId: updated.id, details:{fields:Object.keys(parsed.data.data||{}),titleChanged:Boolean(parsed.data.title)} } });
       return { row: updated };
     });
+    if (updateResult.duplicateAssessment) return res.status(409).json({ message: 'A result already exists for this student, assessment, subject, class, term, and academic year. Update the existing result instead.' });
     if (updateResult.duplicate) return res.status(409).json({ message: 'An active class with this class, section, stream, and academic year already exists.' });
     row = updateResult.row;
   }
