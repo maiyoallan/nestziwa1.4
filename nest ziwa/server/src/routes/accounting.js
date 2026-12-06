@@ -4,12 +4,12 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../db.js';
 import { modules } from '../config/modules.js';
+import { financeRoutePermission, roleCan } from '../config/permissions.js';
 import { isCurrentAcademicRecord } from '../utils/historicalRecords.js';
 import { addFeeLedgerRow, emptyFeeBuckets } from '../utils/feeAllocation.js';
 import { resolveRequestSchool } from '../utils/schoolScope.js';
 
 const router = Router();
-const financeRoles = ['SYSTEM_ADMIN','HEADTEACHER','BURSAR','DIRECTOR'];
 const chart = [
  ['1000','Main Cash','ASSET'],['1010','Petty Cash','ASSET'],['1020','Bank','ASSET'],['1100','Fees Receivable','ASSET'],['1200','In-kind Inventory','ASSET'],
  ['2000','Fee Suspense','LIABILITY'],['3000','Opening Equity','EQUITY'],['4000','Tuition and Fee Income','REVENUE'],['4100','Other Income','REVENUE'],['4200','In-kind Contribution Income','REVENUE'],['5000','Operating Expenses','EXPENSE'],['5100','Salaries and Wages','EXPENSE']
@@ -37,7 +37,7 @@ async function postBalancedEntry(db,{school,periodId,description,lines,createdBy
  const year=date.getFullYear();
  return db.journalEntry.create({data:{schoolId:school.id,periodId:period?.id,entryNumber:`JE-${year}-${randomUUID().slice(0,8).toUpperCase()}`,description,sourceType,sourceId,transactionDate:date,createdById,lines:{create:lines.map(line=>({accountId:line.accountId,debit:new Prisma.Decimal(line.debit||0),credit:new Prisma.Decimal(line.credit||0),cashbook:['MAIN','PETTY','BANK'].includes(line.cashbook)?line.cashbook:'MAIN',memo:line.memo||null}))}},include:{lines:{include:{account:true}}}});
 }
-function authorize(req,res,next){if(!financeRoles.includes(req.user.role))return res.status(403).json({message:'Finance access denied.'});next();}
+function authorize(req,res,next){if(!roleCan(req.user.role,financeRoutePermission(req.method,req.path)))return res.status(403).json({message:'Finance access denied.'});next();}
 router.use(authorize);
 
 router.get('/schools', async(req,res)=>{

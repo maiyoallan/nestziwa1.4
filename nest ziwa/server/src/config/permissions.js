@@ -1,7 +1,7 @@
 export const PERMISSIONS = {
   SYSTEM_OWNER: '*',
   SYSTEM_ADMIN: ['users:*','settings:*','audit:*','records:*','finance:*','contributions:*','inventory:*','inventory-count:approve','imports:*'],
-  HEADTEACHER: ['users:view','settings:view','audit:view','records:*','finance:view','finance:approve','contributions:view','contributions:receive','contributions:configure','inventory:view','inventory:edit','inventory-count:approve','imports:*'],
+  HEADTEACHER: ['users:view','settings:view','audit:view','records:*','finance:view','finance:edit','finance:approve','contributions:view','contributions:receive','contributions:configure','inventory:view','inventory:edit','inventory-count:approve','imports:*'],
   DEPUTY_HEADTEACHER: ['records:*','finance:view','finance:approve','imports:view','imports:forward'],
   BURSAR: ['records:view','records:edit','finance:*','contributions:*','inventory:view','imports:*','audit:view'],
   ADMISSIONS: ['records:students:*','records:guardians:*','records:documents:*','imports:view'],
@@ -13,7 +13,7 @@ export const PERMISSIONS = {
   DRIVER: ['records:transport:view-assigned'],
   PARENT: ['student-portal:*','parent-portal:*'],
   STUDENT: ['student-portal:own'],
-  DIRECTOR: ['schools:*','finance:view','contributions:view','contributions:configure','inventory:view','audit:view','reports:*','imports:view','imports:forward']
+  DIRECTOR: ['schools:*','finance:view','finance:edit','contributions:view','contributions:configure','inventory:view','audit:view','reports:*','imports:view','imports:forward']
 };
 
 export function roleCan(role, permission) {
@@ -26,4 +26,9 @@ export function roleCan(role, permission) {
     const prefix = rule.slice(0, -1);
     return permission.startsWith(prefix);
   });
+}
+
+export function financeRoutePermission(method, path = '') {
+  if (String(path).startsWith('/schools')) return 'schools:manage';
+  return ['GET', 'HEAD', 'OPTIONS'].includes(String(method).toUpperCase()) ? 'finance:view' : 'finance:edit';
 }
