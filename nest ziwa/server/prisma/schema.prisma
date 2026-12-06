@@ -552,6 +552,7 @@ model StockMovement {
   schoolId String
   itemId String
   sourceRecordId String?
+  sourceInKindMovementId String? @unique
   movementType String
   direction String
   quantity Decimal @db.Decimal(14,3)
@@ -562,6 +563,7 @@ model StockMovement {
   school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
   item StockItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
   sourceRecord ModuleRecord? @relation("ProcurementStockMovements", fields: [sourceRecordId], references: [id], onDelete: Restrict)
+  sourceInKindMovement InKindMovement? @relation("InKindStockMovement", fields: [sourceInKindMovementId], references: [id], onDelete: Restrict)
   recordedBy User @relation("StockMovementRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
   @@unique([schoolId, referenceCode])
   @@index([schoolId, itemId, createdAt])
@@ -823,6 +825,7 @@ model InKindMovement {
   school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
   payment PaymentTransaction @relation(fields: [paymentId], references: [id], onDelete: Restrict)
   studentRecord ModuleRecord @relation(fields: [studentRecordId], references: [id], onDelete: Restrict)
+  stockMovement StockMovement? @relation("InKindStockMovement")
   recordedBy User @relation("MovementRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
   @@index([schoolId, className, item, receivedAt])
   @@index([admissionNumber, item])

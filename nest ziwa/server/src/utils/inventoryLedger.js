@@ -13,6 +13,12 @@ export function stockMovementError(type, direction) {
   return '';
 }
 
+export function inKindStockItemCode(item, unit) {
+  const itemPart = String(item || '').toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const unitPart = String(unit || '').toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return `INKIND-${itemPart}-${unitPart}`.slice(0, 40);
+}
+
 export function nextStockBalance(current, quantity, direction) {
   if (!Number.isFinite(current) || !isValidStockQuantity(quantity)) throw new Error('Stock quantities must be positive values with at most three decimal places.');
   const currentMilli = Math.round(current * 1000);

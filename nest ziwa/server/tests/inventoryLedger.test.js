@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateProcurementReceipt, isValidStockQuantity, nextStockBalance, stockMovementError } from '../src/utils/inventoryLedger.js';
+import { calculateProcurementReceipt, inKindStockItemCode, isValidStockQuantity, nextStockBalance, stockMovementError } from '../src/utils/inventoryLedger.js';
 
 test('stock quantities accept non-negative values up to three decimal places', () => {
   assert.equal(isValidStockQuantity(0, { allowZero: true }), true);
@@ -25,4 +25,9 @@ test('procurement receipts support partial delivery and stop at the ordered quan
   assert.deepEqual(calculateProcurementReceipt(10, 0, 4), { received: 4, remaining: 6, complete: false });
   assert.deepEqual(calculateProcurementReceipt(10, 4, 6), { received: 10, remaining: 0, complete: true });
   assert.throws(() => calculateProcurementReceipt(10, 9, 1.001), { status: 409 });
+});
+
+test('in-kind stock item codes are stable, normalized and include the unit', () => {
+  assert.equal(inKindStockItemCode('REAM_PAPER', 'ream'), 'INKIND-REAM-PAPER-REAM');
+  assert.notEqual(inKindStockItemCode('MAIZE', 'BAG'), inKindStockItemCode('MAIZE', 'KG'));
 });

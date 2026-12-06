@@ -16,7 +16,7 @@ This report records the current source state and distinguishes implemented sourc
 - Student and parent portals, guardian links, payment prompts, fee/payment summaries, in-kind pledges/movements, academic result records, and transport assignments exist in source.
 - Accounting has school ledgers, journal posting/reversals, budgets, periods, bank transaction review, and legacy payment staging.
 - Salary batches, report-card/newsletter drafting, ID-card generation, file/image exports, PWA offline mutation queue, PWA installation, and service-worker retirement logic exist in source.
-- School isolation fixes are committed in `26bfa34` and `52a70c7`; attendance/profile/admissions, stock ledger, and MFA recovery phases are recorded in `8789f11`, `24e2473`, `ce4c2ab`, and `29c310a`.
+- School isolation fixes are committed in `26bfa34` and `52a70c7`; attendance/profile/admissions, stock ledger, and MFA recovery phases are recorded in `8789f11`, `24e2473`, `ce4c2ab`, `29c310a`, `6f805cb`, and `6a6299e`.
 
 ## Requirement-by-requirement findings
 
@@ -28,7 +28,7 @@ This report records the current source state and distinguishes implemented sourc
 | School section/class/stream | Static defaults include Senior School Grades 10–12. When a school maintains its classes register, active class/section/stream entries now populate student admission controls; inactive entries stop being offered. Class writes validate section/grade rules and serialize duplicate checks per school. Existing unchanged legacy assignments remain editable. The register is still JSON-backed (so direct database writes bypass the application uniqueness guard), and promotion history remains generic record history. | PARTIAL |
 | Multi-school administration | `School`, `SchoolLink`, `schoolId` filters, and Director workspaces exist. Recent route work scopes accounting, student hub, imports, salary, notifications, audit, and transport. Dedicated legacy `Student`, `Staff`, `ClassRoom`, `Subject`, `Attendance`, `InventoryItem`, `Supplier`, `Purchase`, `TransportRoute`, and `Announcement` models are not uniformly school-owned or used by current workflows. Database-wide isolation is not yet proven. | PARTIAL / HIGH RISK UNTIL DB TEST |
 | Student financial and transport integration | Payment verification, accounting journals, student balance summaries, in-kind movements, and school-scoped transport assignments exist. Fee structures, invoice allocations/shared payment splitting, complete transport payment history, and transport change history are not fully modeled as one linked ledger. | PARTIAL |
-| Stores and contributions | In-kind pledges and receipts remain linked to student records. A new school-scoped stock catalog and append-only receipt/issue/adjustment ledger enforce unique school item codes/references, row-locked stock updates, non-negative balances, and audit events. Approved procurement can now be received in partial deliveries, matched to a stock item, and reconciled against ordered quantity; each receipt updates the stock ledger, procurement status, record history, and audit log atomically. Contribution expectations/prices and full inventory reconciliation remain incomplete. | PARTIAL; stock/procurement source implemented, migrations pending |
+| Stores and contributions | In-kind pledges and receipts remain linked to student records. A new school-scoped stock catalog and append-only receipt/issue/adjustment ledger enforce unique school item codes/references, row-locked stock updates, non-negative balances, and audit events. Approved procurement can be received in partial deliveries, matched to a stock item, and reconciled against ordered quantity; each receipt updates the stock ledger, procurement status, record history, and audit log atomically. Verified in-kind payments also create linked stock receipts and update stock within the verification transaction. Contribution expectations/prices and full inventory reconciliation remain incomplete. | PARTIAL; stock/procurement/contribution receipt source implemented, migrations pending |
 | Form reset and duplicate submissions | Several workflows reset after a successful response and staged financial workflows use idempotency. There is no verified system-wide audit of every form. Generic JSON attendance previously had no database uniqueness rule; the new normalized attendance ledger adds one for new entries. Other generic module entries can still duplicate without module-specific constraints. | PARTIAL |
 | Academic/CBC | Conventional examination marks, class lists, imports, charts, and report cards exist. CBC EE/ME/AE/BE descriptors, configurable grading/ranking policy, current KICD/KNEC catalogue validation, subject/class assignment integrity, and result correction workflows are incomplete or unverified. Teacher student/result access is now filtered by recorded class/subject assignments. | PARTIAL |
 | Attendance | Generic register existed without durable student foreign keys or robust duplicate prevention. A new `SchoolAttendance` model/API path binds attendance to student record and school, enforces one row per student/day, and supports edit/archive/restore. Existing generic attendance records are retained and remain readable. | IMPLEMENTED IN SOURCE; migration/DB integration pending |
@@ -58,6 +58,7 @@ This report records the current source state and distinguishes implemented sourc
 8. Added single-use privileged MFA recovery codes, a recovery-code sign-in path, recovery-code regeneration, and an administrator MFA reset flow that revokes the affected user's sessions and records an audit event.
 9. Connected the active school class register to student admission, added class/section/stream-aware validation, serialized duplicate class writes, and included stream in teacher assignment visibility and student class history.
 10. Connected approved procurement receipt and partial receipt operations to stock movements, order status, record history, and audit events with transaction-level quantity checks.
+11. Connected verified in-kind contributions to a school stock item and append-only stock receipt, linked each receipt to its in-kind movement, and updated on-hand quantity inside payment verification. Archived code collisions receive a deterministic alternate code.
 
 ## Migration requirements
 
@@ -65,17 +66,17 @@ This report records the current source state and distinguishes implemented sourc
 - `20261206110000_school_attendance_ledger`: additive `SchoolAttendance` table, school/student/user foreign keys, archive fields, indexes, and a unique student/date constraint. Existing generic attendance rows are not deleted or rewritten.
 - `20261206140000_school_stock_ledger`: additive school-owned stock item and movement tables, unique item/reference keys per school, and restrictive foreign keys. Existing generic inventory and procurement records remain intact and are not migrated or deleted.
 - `20261206150000_procurement_stock_receipts`: adds an optional source procurement record link to stock movements with an index and restrictive foreign key. Existing movements and purchase records remain intact.
+- `20261206160000_inkind_stock_receipts`: adds an optional unique source in-kind movement link to stock movements with a restrictive foreign key. Existing in-kind movements and stock rows remain intact.
 - Both migrations require execution on an isolated development/test PostgreSQL database and review of generated SQL before any production deployment. No database has been modified in this work session.
 
 ## Next implementation order
 
 1. Finish the current teacher-scope and student-profile/attendance pass; test API behavior with the isolated integration suite, including cross-school IDs, double submissions, archive/restore, and privacy redaction.
-2. Link stock receiving/procurement and accepted in-kind contributions to ledger movements; add reconciliation and archival restore workflows.
-3. Link accepted in-kind contributions to stock receipts and add inventory reconciliation/restore workflows.
-4. Improve assessment/CBC configuration and result correction/import workflows based on school-approved curriculum data.
-5. Unify file/document records and staff/student identities incrementally; preserve existing JSON records and legacy data.
-6. Complete permissions, upload quarantine, backup/restore evidence, and provider-specific integrations only with the required isolated infrastructure and approved credentials.
-7. Run database-backed cross-school/security tests, browser workflows, and the final deployment-readiness audit. Production remains out of scope until separately approved.
+2. Add inventory reconciliation reports and archival restore workflows, with adjustment approval and concurrency tests.
+3. Improve assessment/CBC configuration and result correction/import workflows based on school-approved curriculum data.
+4. Unify file/document records and staff/student identities incrementally; preserve existing JSON records and legacy data.
+5. Complete permissions, upload quarantine, backup/restore evidence, and provider-specific integrations only with the required isolated infrastructure and approved credentials.
+6. Run database-backed cross-school/security tests, browser workflows, and the final deployment-readiness audit. Production remains out of scope until separately approved.
 
 ## Current verification limits
 

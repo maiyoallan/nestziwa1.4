@@ -151,6 +151,17 @@ test('inventory ledger has school-owned unique item/reference keys and locked st
   assert.match(inventory, /PROCUREMENT_RECEIPT/);
 });
 
+test('verified in-kind contributions create a linked school stock receipt', async () => {
+  const schema = await readFile(path.resolve(here, '..', 'prisma', 'schema.prisma'), 'utf8');
+  const migration = await readFile(path.resolve(here, '..', 'prisma', 'migrations', '20261206160000_inkind_stock_receipts', 'migration.sql'), 'utf8');
+  const payments = await source('routes/payments.js');
+  assert.match(schema, /sourceInKindMovementId String\? @unique/);
+  assert.match(migration, /StockMovement_sourceInKindMovementId_fkey/);
+  assert.match(payments, /sourceInKindMovementId:inKindMovement\.id/);
+  assert.match(payments, /nextStockBalance\(Number\(stockItem\.currentQuantity\),quantity,'IN'\)/);
+  assert.match(payments, /action:'VERIFY_STUDENT_PAYMENT'/);
+});
+
 test('MFA recovery routes consume hashed codes once and admin reset revokes sessions', async () => {
   const auth = await source('routes/auth.js');
   const users = await source('routes/users.js');

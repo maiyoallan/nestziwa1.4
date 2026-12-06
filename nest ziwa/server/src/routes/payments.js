@@ -6,6 +6,7 @@ import { postBalancedEntry } from './accounting.js';
 import { createStagedPayment, IN_KIND_ITEMS, ITEM_UNITS, notifyPaymentConcern, PAYMENT_CHANNELS } from '../services/paymentService.js';
 import { schoolAssetKey } from '../services/schoolAssets.js';
 import { isCurrentAcademicRecord } from '../utils/historicalRecords.js';
+import { inKindStockItemCode, isValidStockQuantity, nextStockBalance } from '../utils/inventoryLedger.js';
 
 const router=Router();
 const financeRoles=['SYSTEM_ADMIN','HEADTEACHER','BURSAR','DIRECTOR'];
@@ -110,6 +111,7 @@ router.post('/:id/verify',async(req,res)=>{
     if(payment.item){
       if(!payment.deliveryReference)issues.push('Enter the delivery note reference before verifying the item.');
       if(parsed.data.verifiedQuantity===undefined)issues.push('Enter the quantity physically received.');
+      else if(!isValidStockQuantity(parsed.data.verifiedQuantity))issues.push('Received quantity must be positive and use at most three decimal places.');
       else if(Math.abs(parsed.data.verifiedQuantity-Number(payment.quantity||0))>0.001)issues.push(`Received quantity ${parsed.data.verifiedQuantity} ${payment.unit} does not match the pledged payment quantity ${Number(payment.quantity||0)} ${payment.unit}.`);
     }
     if(payment.channel==='CASH'&&!parsed.data.verificationNote&&!payment.transactionCode)issues.push('Add the cash receipt or counting note.');
@@ -147,7 +149,21 @@ router.post('/:id/verify',async(req,res)=>{
       const paymentData={...(payment.paymentRecord?.data||{}),'Transaction code':transactionCode||'','Reference':statementReference||transactionCode||payment.deliveryReference||'','Verification status':'VERIFIED_BALANCED',Status:'PAID','Verification note':parsed.data.verificationNote||'','Fee type':payment.allocation};
       if(payment.paymentRecordId)await tx.moduleRecord.update({where:{id:payment.paymentRecordId},data:{data:paymentData}});
       else throw Object.assign(new Error('Linked payment record is missing.'),{status:409});
-      if(payment.item){await tx.inKindMovement.create({data:{schoolId:school.id,paymentId:payment.id,studentRecordId:payment.studentRecordId,recordedById:req.user.id,admissionNumber:payment.admissionNumber,className:payment.className,item:payment.item,quantity:new Prisma.Decimal(parsed.data.verifiedQuantity),unit:payment.unit||'KG',unitValue:payment.unitValue,totalValue:new Prisma.Decimal(payment.inKindValue),receivedAt:new Date()}});}
+      if(payment.item){
+        const quantity=parsed.data.verifiedQuantity,unit=String(payment.unit||'KG').trim().toUpperCase(),itemName=String(payment.item).replaceAll('_',' ').toUpperCase(),itemCode=inKindStockItemCode(payment.item,unit);
+        let stockItem=await tx.stockItem.findFirst({where:{schoolId:school.id,archivedAt:null,unit:{equals:unit,mode:'insensitive'},OR:[{name:{equals:itemName,mode:'insensitive'}},{itemCode:{equals:itemCode,mode:'insensitive'}}]}});
+        if(!stockItem){
+          const archivedCode=await tx.stockItem.findFirst({where:{schoolId:school.id,itemCode:{equals:itemCode,mode:'insensitive'}}});
+          const safeCode=archivedCode?`${itemCode.slice(0,31)}-${payment.id.slice(-8).toUpperCase()}`:itemCode;
+          stockItem=await tx.stockItem.create({data:{schoolId:school.id,itemCode:safeCode,name:itemName,category:'IN-KIND CONTRIBUTION',unit,reorderLevel:0,currentQuantity:0,createdById:req.user.id}});
+        }
+        const inKindMovement=await tx.inKindMovement.create({data:{schoolId:school.id,paymentId:payment.id,studentRecordId:payment.studentRecordId,recordedById:req.user.id,admissionNumber:payment.admissionNumber,className:payment.className,item:payment.item,quantity:new Prisma.Decimal(quantity),unit,unitValue:payment.unitValue,totalValue:new Prisma.Decimal(payment.inKindValue),receivedAt:new Date()}});
+        const lockedStock=await tx.$queryRaw`SELECT "id" FROM "StockItem" WHERE "id" = ${stockItem.id} AND "schoolId" = ${school.id} AND "archivedAt" IS NULL FOR UPDATE`;
+        if(!lockedStock.length)throw Object.assign(new Error('The in-kind stock item is no longer active.'),{status:409});
+        const next=nextStockBalance(Number(stockItem.currentQuantity),quantity,'IN');
+        await tx.stockMovement.create({data:{schoolId:school.id,itemId:stockItem.id,sourceInKindMovementId:inKindMovement.id,movementType:'IN_KIND_RECEIPT',direction:'IN',quantity:new Prisma.Decimal(quantity),referenceCode:`INKIND-${payment.id}`,note:payment.deliveryReference||null,recordedById:req.user.id}});
+        await tx.stockItem.update({where:{id:stockItem.id},data:{currentQuantity:next}});
+      }
       const saved=await tx.paymentTransaction.update({where:{id:payment.id},data:{status:'VERIFIED_BALANCED',concern:null,transactionCode,verifiedById:req.user.id,verifiedAt:new Date(),statementReference:statementReference||transactionCode,statementAmount:parsed.data.statementAmount!==undefined?new Prisma.Decimal(parsed.data.statementAmount):null,verifiedQuantity:parsed.data.verifiedQuantity!==undefined?new Prisma.Decimal(parsed.data.verifiedQuantity):null,verificationNote:parsed.data.verificationNote||null,explanation:explanation||null,journalEntryId:journal?.id||null}});
       await tx.paymentConcern.updateMany({where:{paymentId:payment.id,status:'OPEN'},data:{status:'RESOLVED',resolvedById:req.user.id,resolutionNote:parsed.data.verificationNote||'Payment verified and balanced.',resolvedAt:new Date()}});
       await tx.auditLog.create({data:{userId:req.user.id,action:'VERIFY_STUDENT_PAYMENT',entity:'PaymentTransaction',entityId:payment.id,details:{channel:payment.channel,transactionCode,amount,paymentJournalId:journal?.id||null,item:payment.item,quantity:parsed.data.verifiedQuantity}}});
