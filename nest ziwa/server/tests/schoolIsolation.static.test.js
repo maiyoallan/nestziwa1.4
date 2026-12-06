@@ -268,3 +268,13 @@ test('student admission number checks retain archived identifiers across create,
   assert.match(records, /lockAdmissionNumberSequence\(tx, schoolId\)/);
   assert.match(records, /getStudentAdmissionNumbers\(tx, schoolId\)/);
 });
+
+test('audit and record history are append-only and cannot be removed through parent deletion', async () => {
+  const schema = await readFile(path.resolve(here, '..', 'prisma', 'schema.prisma'), 'utf8');
+  const migration = await readFile(path.resolve(here, '..', 'prisma', 'migrations', '20261206190000_immutable_audit_history', 'migration.sql'), 'utf8');
+  assert.match(schema, /record\s+ModuleRecord @relation\("ModuleRecordHistory", fields: \[recordId\], references: \[id\], onDelete: Restrict\)/);
+  assert.match(schema, /school\s+School\?\s+@relation\("AuditSchool", fields: \[schoolId\], references: \[id\], onDelete: Restrict\)/);
+  assert.match(migration, /CREATE TRIGGER "AuditLog_append_only"\s+BEFORE UPDATE OR DELETE ON "AuditLog"/);
+  assert.match(migration, /CREATE TRIGGER "RecordHistory_append_only"\s+BEFORE UPDATE OR DELETE ON "RecordHistory"/);
+  assert.equal((migration.match(/ON DELETE RESTRICT/g) || []).length, 4);
+});

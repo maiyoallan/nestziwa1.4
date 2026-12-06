@@ -402,9 +402,9 @@ model SchoolAsset {
 model AuditLog {
   id        String   @id @default(cuid())
   schoolId  String?
-  school    School?  @relation("AuditSchool", fields: [schoolId], references: [id], onDelete: SetNull)
+  school    School?  @relation("AuditSchool", fields: [schoolId], references: [id], onDelete: Restrict)
   userId    String?
-  user      User? @relation(fields: [userId], references: [id])
+  user      User? @relation(fields: [userId], references: [id], onDelete: Restrict)
   action    String
   entity    String
   entityId  String?
@@ -472,9 +472,9 @@ model RolePermissionGrant {
 model RecordHistory {
   id        String   @id @default(cuid())
   recordId  String
-  record    ModuleRecord @relation("ModuleRecordHistory", fields: [recordId], references: [id], onDelete: Cascade)
+  record    ModuleRecord @relation("ModuleRecordHistory", fields: [recordId], references: [id], onDelete: Restrict)
   userId    String?
-  user      User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  user      User? @relation(fields: [userId], references: [id], onDelete: Restrict)
   action    String
   before    Json?
   after     Json?

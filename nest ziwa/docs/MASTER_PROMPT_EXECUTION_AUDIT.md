@@ -42,7 +42,7 @@ This report records the current source state and distinguishes implemented sourc
 | Dashboards | Role dashboards and summary views exist. Coverage of every requested actual-data metric and all-school consolidated comparisons is incomplete. | PARTIAL |
 | UI/usability | Responsive React UI, searchable student selector, notices, loading/error states, and PWA install experience exist. Some class options are static; pagination/sorting and accessibility need a broader audit. | PARTIAL |
 | Database integrity/migrations | Additive school-ownership and attendance migrations are present; schema validation and client generation pass. Attendance migration has not been applied to a development/test database. Several older normalized models remain unused and unscoped. | PARTIAL / MIGRATION UNVERIFIED |
-| Security/privacy/backups | Hashing, sessions, input validation, rate limits, private photo responses, and audit records exist. Non-privileged student views now redact health/contact fields. Audit immutability, CSRF/cookie review, malware scanning, off-host backup scheduling, and restore drills are not verified in the current environment. | PARTIAL |
+| Security/privacy/backups | Hashing, sessions, input validation, rate limits, private photo responses, and audit records exist. Non-privileged student views now redact health/contact fields. A pending migration makes audit and record-history rows append-only and prevents parent deletion from cascading away history. CSRF/cookie review, malware scanning, off-host backup scheduling, and restore drills are not verified in the current environment. | PARTIAL; migration/DB verification pending |
 | QA | Focused unit/static tests and production client build pass. Full isolated API/database integration and browser E2E workflows were not run because no disposable database is configured and Docker access is unavailable. | PARTIAL / BLOCKED ON LOCAL DB |
 | External providers | Mock payment/salary workflows are not real money movement. M-Pesa/Airtel, SMS, WhatsApp sending, and live provider callbacks need provider-specific adapters, approved credentials, and sandbox testing. | NOT LIVE |
 
@@ -66,6 +66,7 @@ This report records the current source state and distinguishes implemented sourc
 16. Added school ownership to new transport routes and restricts route lists, vehicle route selection, and student assignment route references to the active school plus legacy unowned routes. Existing routes are not reassigned because that could change ownership assumptions across schools.
 17. Added generated, school-sequenced staff numbers and serialized duplicate checks that include archived HR records, preserving the generic register and payroll links.
 18. Extended admission number uniqueness checks to include archived student records across manual admission, import, and edit flows, so historical identifiers are not recycled.
+19. Added a database migration that rejects updates/deletes to audit and record-history rows and changes history foreign keys to restrict hard deletion of referenced users, schools, or module records. Existing rows are preserved; migration execution remains pending isolated-database review.
 
 ## Migration requirements
 
@@ -76,6 +77,7 @@ This report records the current source state and distinguishes implemented sourc
 - `20261206160000_inkind_stock_receipts`: adds an optional unique source in-kind movement link to stock movements with a restrictive foreign key. Existing in-kind movements and stock rows remain intact.
 - `20261206170000_stock_count_approval`: adds the school-owned count/review table and an optional unique source stock-count link on movements; existing stock and movement rows remain intact.
 - `20261206180000_school_scoped_transport_routes`: adds nullable school ownership and an index to transport routes. Existing routes remain unowned to preserve legacy cross-school vehicle references; new routes are school-owned.
+- `20261206190000_immutable_audit_history`: adds PostgreSQL append-only triggers for audit/history and replaces nullable/cascading parent foreign keys with restrictive deletion behavior. No existing rows are updated or removed.
 - These migrations require execution on an isolated development/test PostgreSQL database and review of generated SQL before any production deployment. No database has been modified in this work session.
 
 ## Next implementation order
