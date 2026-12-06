@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { prisma } from '../db.js';
 import { modules, STUDENT_CLASSES, STUDENT_SECTIONS } from '../config/modules.js';
 import { ADMISSION_NUMBER_FIELD, getAdmissionNumber, nextAdmissionNumber, normalizeAdmissionNumber } from '../utils/admissionNumbers.js';
+import { STAFF_NUMBER_FIELD, nextStaffNumber, normalizeStaffNumber } from '../utils/staffNumbers.js';
 import { normalizeStudentData, validateStudentData } from '../utils/students.js';
 import { ensureSchoolAndChart, postBalancedEntry } from './accounting.js';
 import { createHash } from 'node:crypto';
@@ -99,7 +100,7 @@ async function createFinancialReviewAlert(record,module,userId,{message,severity
   });
 }
 async function getStudentAdmissionNumbers(db = prisma, schoolId, excludeId) {
-  const rows = await db.moduleRecord.findMany({ where: { module: 'students', schoolId, deletedAt: null, ...(excludeId ? { id: { not: excludeId } } : {}) }, select: { data: true } });
+  const rows = await db.moduleRecord.findMany({ where: { module: 'students', schoolId, ...(excludeId ? { id: { not: excludeId } } : {}) }, select: { data: true } });
   return rows.map((row) => getAdmissionNumber(row.data)).filter(Boolean);
 }
 async function lockAdmissionNumberSequence(tx, schoolId) {
@@ -421,6 +422,18 @@ router.post('/:module', async (req, res) => {
   } else {
     const createdResult = await prisma.$transaction(async (tx) => {
       const schoolId = assessmentSchoolId || (await resolveRequestSchool(req)).id;
+      let recordPayload = parsed.data;
+      if (req.params.module === 'hr') {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${schoolId}), hashtext('staff-number-sequence'))`;
+        const existingStaff = await tx.moduleRecord.findMany({ where: { schoolId, module: 'hr' }, select: { data: true } });
+        const values = existingStaff.map(record => record.data?.[STAFF_NUMBER_FIELD]).filter(Boolean);
+        const submitted = String(parsed.data.data?.[STAFF_NUMBER_FIELD] || '').trim();
+        const staffNumber = submitted || nextStaffNumber(values);
+        if (values.some(value => normalizeStaffNumber(value) === normalizeStaffNumber(staffNumber))) {
+          return { duplicateStaffNumber: true, staffNumber, nextStaffNumber: nextStaffNumber(values) };
+        }
+        recordPayload = { ...parsed.data, data: { ...(parsed.data.data || {}), [STAFF_NUMBER_FIELD]: staffNumber } };
+      }
       if (req.params.module === 'examinations') {
         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${schoolId}), hashtext('assessment-results'))`;
         const key = assessmentResultKey(parsed.data.data);
@@ -432,10 +445,11 @@ router.post('/:module', async (req, res) => {
         const current = await tx.moduleRecord.findMany({ where: { schoolId, module: 'classes', deletedAt: null }, select: { id: true, data: true } });
         if (current.some(record => clean(record.data?.Status).toUpperCase() !== 'INACTIVE' && sameClassRegisterKey(record.data, parsed.data.data))) return { duplicate: true };
       }
-      const created = await tx.moduleRecord.create({ data: { module: req.params.module, ...parsed.data, createdById: req.user.id, schoolId } });
+      const created = await tx.moduleRecord.create({ data: { module: req.params.module, ...recordPayload, createdById: req.user.id, schoolId } });
       await tx.auditLog.create({ data: { userId: req.user.id, action: 'CREATE', entity: req.params.module, entityId: created.id, details:{title:created.title,fields:Object.keys(created.data||{})} } });
       return { row: created };
     });
+    if (createdResult.duplicateStaffNumber) return res.status(409).json({ message: `Staff number ${createdResult.staffNumber} is already in use. The next available number is ${createdResult.nextStaffNumber}.`, nextStaffNumber: createdResult.nextStaffNumber });
     if (createdResult.duplicateAssessment) return res.status(409).json({ message: 'A result already exists for this student, assessment, subject, class, term, and academic year. Edit the existing result instead.' });
     if (createdResult.duplicate) return res.status(409).json({ message: 'An active class with this class, section, stream, and academic year already exists.' });
     row = createdResult.row;

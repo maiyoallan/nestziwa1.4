@@ -250,3 +250,21 @@ test('new transport routes are school-owned and route references are checked aga
   assert.match(transport, /routeForSchool\(school\.id, parsed\.data\.routeId\)/);
   assert.match(transport, /The vehicle route is not available to this school/);
 });
+
+test('staff numbers are generated uniquely per school and retained across archived history', async () => {
+  const records = await source('routes/records.js');
+  const staffNumbers = await source('utils/staffNumbers.js');
+  assert.match(records, /hashtext\('staff-number-sequence'\)/);
+  assert.match(records, /where: \{ schoolId, module: 'hr' \}, select: \{ data: true \}/);
+  assert.match(records, /duplicateStaffNumber/);
+  assert.match(records, /normalizeStaffNumber\(value\)/);
+  assert.match(staffNumbers, /NZS-STAFF-\$\{year\}/);
+  assert.match(staffNumbers, /padStart\(4, '0'\)/);
+});
+
+test('student admission number checks retain archived identifiers across create, import, and edits', async () => {
+  const records = await source('routes/records.js');
+  assert.match(records, /where: \{ module: 'students', schoolId, \.\.\.\(excludeId \?/);
+  assert.match(records, /lockAdmissionNumberSequence\(tx, schoolId\)/);
+  assert.match(records, /getStudentAdmissionNumbers\(tx, schoolId\)/);
+});
