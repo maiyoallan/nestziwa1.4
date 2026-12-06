@@ -7,11 +7,12 @@ import { createStagedPayment, IN_KIND_ITEMS, ITEM_UNITS, notifyPaymentConcern, P
 import { schoolAssetKey } from '../services/schoolAssets.js';
 import { isCurrentAcademicRecord } from '../utils/historicalRecords.js';
 import { addFeeLedgerRow, emptyFeeBuckets } from '../utils/feeAllocation.js';
+import { canAccessPaymentRoute } from '../utils/contributionAccess.js';
 import { inKindStockItemCode, isValidStockQuantity, nextStockBalance } from '../utils/inventoryLedger.js';
 
 const router=Router();
 const financeRoles=['SYSTEM_ADMIN','HEADTEACHER','BURSAR','DIRECTOR'];
-function authorize(req,res,next){if(!financeRoles.includes(req.user.role))return res.status(403).json({message:'Finance access denied.'});next();}
+function authorize(req,res,next){if(!financeRoles.includes(req.user.role)&&!canAccessPaymentRoute({role:req.user.role,method:req.method,path:req.path,channel:req.body?.channel}))return res.status(403).json({message:'Finance access denied.'});next();}
 router.use(authorize);
 
 async function paymentSchool(req,requested=''){
@@ -193,6 +194,10 @@ router.post('/in-kind/pledges', async (req, res) => {
 
 router.get('/in-kind/balances',async(req,res)=>{
   try{const school=await paymentSchool(req);const [pledges,movements]=await Promise.all([prisma.inKindPledge.findMany({where:{schoolId:school.id,status:{not:'CANCELLED'}}}),prisma.inKindMovement.findMany({where:{schoolId:school.id}})]);const groups=new Map();const add=(row,type)=>{const key=[row.item,row.className,row.admissionNumber,row.unit].join('|');const value=groups.get(key)||{item:row.item,className:row.className,admissionNumber:row.admissionNumber,unit:row.unit,expected:0,received:0,expectedValue:0,receivedValue:0};const qty=Number(row.quantity)||0,val=Number(row.unitValue||row.totalValue||0);if(type==='expected'){value.expected+=qty;value.expectedValue+=qty*Number(row.unitValue||0);}else{value.received+=qty;value.receivedValue+=Number(row.totalValue||qty*Number(row.unitValue||0));}groups.set(key,value);};pledges.forEach(row=>add(row,'expected'));movements.forEach(row=>add(row,'received'));const balances=[...groups.values()].map(row=>({...row,balance:row.expected-row.received,valueBalance:row.expectedValue-row.receivedValue}));const stock=IN_KIND_ITEMS.map(item=>{const rows=movements.filter(row=>row.item===item);return{item,byUnit:[...new Set(rows.map(row=>row.unit))].map(unit=>({unit,received:rows.filter(row=>row.unit===unit).reduce((sum,row)=>sum+Number(row.quantity),0),value:rows.filter(row=>row.unit===unit).reduce((sum,row)=>sum+Number(row.totalValue),0)}))};});res.json({school,items:IN_KIND_ITEMS,balances,stock});}catch(error){handleError(res,error);}
+});
+
+router.get('/in-kind/roster',async(req,res)=>{
+  try{const school=await paymentSchool(req);const students=await prisma.moduleRecord.findMany({where:{schoolId:school.id,module:'students',deletedAt:null},select:{id:true,title:true,data:true},orderBy:{title:'asc'}});const records=students.map(row=>({id:row.id,title:String(row.data?.['Full name']||row.title||''),admissionNumber:String(row.data?.['Admission number']||'').trim().toUpperCase(),className:String(row.data?.Class||'').trim().toUpperCase()})).filter(row=>row.admissionNumber);res.json({school:{id:school.id,name:school.name},records});}catch(error){handleError(res,error);}
 });
 
 router.get('/student-ledger/:admissionNumber',async(req,res)=>{

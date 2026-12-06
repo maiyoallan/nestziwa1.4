@@ -6,7 +6,7 @@
   "scripts": {
     "build": "npm --prefix client run build",
     "test:all": "node --test server/tests/all.test.js server/tests/importNameMatching.test.js server/tests/permissions.test.js server/tests/securityRemediation.test.js",
-    "test:unit": "node --test server/tests/studentDocuments.test.js server/tests/staffNumbers.test.js server/tests/academicAssessments.test.js server/tests/studentClassification.test.js server/tests/inventoryLedger.test.js server/tests/feeAllocation.test.js server/tests/securityRemediation.test.js server/tests/schoolIsolation.static.test.js server/tests/permissions.test.js server/tests/mfaRecoveryCodes.test.js server/tests/academicScope.test.js server/tests/importNameMatching.test.js",
+    "test:unit": "node --test server/tests/studentDocuments.test.js server/tests/staffNumbers.test.js server/tests/academicAssessments.test.js server/tests/studentClassification.test.js server/tests/inventoryLedger.test.js server/tests/feeAllocation.test.js server/tests/contributionAccess.test.js server/tests/securityRemediation.test.js server/tests/schoolIsolation.static.test.js server/tests/permissions.test.js server/tests/mfaRecoveryCodes.test.js server/tests/academicScope.test.js server/tests/importNameMatching.test.js",
     "test:neon": "node server/scripts/testNeon.js",
     "test:neon:connection": "node server/scripts/checkNeonConnection.js",
     "build:check": "npm --prefix client run build && npm --prefix server run check",
