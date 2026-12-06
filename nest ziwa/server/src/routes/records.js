@@ -11,9 +11,54 @@ import { createHash } from 'node:crypto';
 import { createStagedPayment, normalizeChannel } from '../services/paymentService.js';
 import { resolveRequestSchool, resolveUserSchoolId, moduleSchoolWhere } from '../utils/schoolScope.js';
 import { ACCOUNT_TOKEN_PURPOSE, createAccountToken, sendAccountLink } from '../services/accountLinks.js';
+import { academicRecordMatchesAssignments, assignmentMatchesStudent, teacherAssignments, teacherCanReadStudent, teacherCanWriteRecord } from '../utils/academicScope.js';
 const router = Router();
 const ADMIN_FOLLOWUP_ROLES = ['BURSAR','HEADTEACHER','SYSTEM_ADMIN','DIRECTOR'];
 const payloadSchema = z.object({ title: z.string().trim().min(1).max(180), data: z.record(z.string(), z.any()) });
+const clean = value => String(value || '').trim();
+const normalized = value => clean(value).toLocaleLowerCase().replace(/\s+/g, ' ');
+function attendanceView(entry) {
+  const studentData = entry.student?.data || {};
+  const name = studentData['Full name'] || entry.student?.title || '';
+  return {
+    id: entry.id, module: 'attendance', title: `${entry.status} - ${name}`,
+    data: {
+      Student: name, 'Student record ID': entry.studentRecordId,
+      'Student admission number': studentData['Admission number'] || '',
+      Class: entry.className, Section: entry.section || '',
+      Date: entry.date.toISOString().slice(0, 10), Status: entry.status, Remarks: entry.remarks || ''
+    },
+    schoolId: entry.schoolId, createdById: entry.recordedById,
+    createdAt: entry.createdAt, updatedAt: entry.updatedAt, deletedAt: entry.archivedAt
+  };
+}
+async function resolveAttendanceStudent(schoolId, data) {
+  const identity = clean(data['Student record ID'] || data.Student || data['Student admission number'] || data['Admission number']);
+  if (!identity) throw Object.assign(new Error('Choose a student from the assigned school roster.'), { status: 400 });
+  const students = await prisma.moduleRecord.findMany({
+    where: { schoolId, module: 'students', deletedAt: null },
+    select: { id: true, title: true, data: true }
+  });
+  const identityUpper = identity.toLocaleUpperCase();
+  let matches = students.filter(student => student.id === identity || clean(student.data?.['Admission number']).toLocaleUpperCase() === identityUpper);
+  if (!matches.length) matches = students.filter(student => normalized(student.data?.['Full name'] || student.title) === normalized(identity) && normalized(student.data?.Class) === normalized(data.Class));
+  if (matches.length !== 1) throw Object.assign(new Error(matches.length ? 'This student name matches more than one record. Select the student from the searchable roster.' : 'Select an active student from this school.'), { status: 400 });
+  const student = matches[0];
+  if (normalized(student.data?.Class) !== normalized(data.Class)) throw Object.assign(new Error('The selected student is not enrolled in this class.'), { status: 400 });
+  return student;
+}
+function parseAttendanceDate(value) {
+  const dateText = clean(value);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateText)) return null;
+  const date = new Date(`${dateText}T00:00:00.000Z`);
+  return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== dateText ? null : date;
+}
+const sensitiveStudentField = /medical|health|emergency|allerg|medication|diagnos|disability|guardian|parent|phone|email|address/i;
+const sensitiveStudentRoles = new Set(['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','ADMISSIONS','DIRECTOR','PARENT','STUDENT']);
+function studentRecordForViewer(record, user) {
+  if (sensitiveStudentRoles.has(user?.role)) return record;
+  return { ...record, data: Object.fromEntries(Object.entries(record.data || {}).filter(([key]) => !sensitiveStudentField.test(key))) };
+}
 async function createFinancialReviewAlert(record,module,userId,{message,severity='WARNING',failed=false,errorCode=null}) {
   const title=failed?'Financial ledger posting failed':'Financial record needs accounting review';
   await prisma.$transaction(async tx=>{
@@ -125,6 +170,7 @@ router.post('/students/:recordId/student-account', async (req, res) => {
 
 router.post('/students/:recordId/photo', async (req, res) => {
   if (req.user.role === 'BURSAR') return res.status(403).json({ message: 'Bursar student access is read-only.' });
+  if (req.user.role === 'TEACHER') return res.status(403).json({ message: 'Teachers cannot change student profile photos.' });
   if (req.user.role === 'STUDENT') {
     const link = await prisma.studentAccount.findUnique({ where: { userId: req.user.id } });
     if (!link || link.recordId !== req.params.recordId) return res.status(403).json({ message: 'You can only upload a photo to your own student record.' });
@@ -156,6 +202,7 @@ router.get('/students/:recordId/photo', async (req, res) => {
     const link = await prisma.studentAccount.findUnique({ where: { userId: req.user.id } });
     if (!link || link.recordId !== record.id) return res.status(403).json({ message: 'Access denied.' });
   } else if (!modules.students.roles.includes(req.user.role)) return res.status(403).json({ message: 'Access denied.' });
+  else if (req.user.role === 'TEACHER' && !await teacherCanReadStudent(req.user, record)) return res.status(403).json({ message: 'This student is outside your assigned classes.' });
   res.type(record.photo.mimeType).set('Cache-Control', 'private, no-store').send(Buffer.from(record.photo.data));
 });
 
@@ -163,7 +210,7 @@ const bulkImportSchema = z.object({ records: z.array(z.object({ title: z.string(
 router.post('/students/import', async (req, res) => {
   const config = modules.students;
   if (!config.roles.includes(req.user.role)) return res.status(403).json({ message: 'Access denied.' });
-  if (req.user.role === 'BURSAR') return res.status(403).json({ message: 'Bursar student access is read-only.' });
+  if (['BURSAR','TEACHER'].includes(req.user.role)) return res.status(403).json({ message: 'Your role cannot import student records.' });
   const parsed = bulkImportSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Upload between 1 and 500 student rows with the provided template.' });
 
@@ -216,7 +263,25 @@ router.get('/:module', async (req, res) => {
   }
   if (!config.roles.includes(req.user.role)) return res.status(403).json({ message: 'Access denied.' });
   const schoolWhere = await moduleSchoolWhere(req.user, { module: req.params.module, deletedAt: null });
-  const rows = await prisma.moduleRecord.findMany({ where: schoolWhere, orderBy: { updatedAt: 'desc' }, take: req.params.module === 'students' ? 2000 : req.params.module === 'examinations' ? 500 : 200, ...(req.params.module === 'students' ? { include: { photo: { select: { updatedAt: true } } } } : {}) });
+  let rows = await prisma.moduleRecord.findMany({ where: schoolWhere, orderBy: { updatedAt: 'desc' }, take: req.params.module === 'students' ? 2000 : req.params.module === 'examinations' ? 500 : 200, ...(req.params.module === 'students' ? { include: { photo: { select: { updatedAt: true } } } } : {}) });
+  if (req.params.module === 'attendance') {
+    const schoolId = (await resolveRequestSchool(req)).id;
+    const attendance = await prisma.schoolAttendance.findMany({
+      where: { schoolId, archivedAt: null }, include: { student: { select: { id: true, title: true, data: true } } },
+      orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], take: 2000
+    });
+    rows = [...attendance.map(attendanceView), ...rows].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 2000);
+  }
+  if (req.user.role === 'TEACHER') {
+    const schoolId = await resolveUserSchoolId(req.user);
+    const assignments = await teacherAssignments(req.user, schoolId);
+    if (req.params.module === 'students') rows = rows.filter(student => assignments.some(assignment => assignmentMatchesStudent(assignment, student.data)));
+    else if (req.params.module === 'academics') rows = rows.filter(record => assignments.some(assignment => assignment.id === record.id));
+    else if (req.params.module === 'examinations') rows = rows.filter(record => academicRecordMatchesAssignments(record, assignments, req.user));
+    else if (req.params.module === 'attendance') rows = rows.filter(record => assignments.some(assignment => assignmentMatchesStudent(assignment, record.data)));
+    else if (req.params.module === 'timetable') rows = rows.filter(record => String(record.data?.Teacher || '').trim().toLowerCase() === String(req.user.name || '').trim().toLowerCase());
+  }
+  if (req.params.module === 'students') rows = rows.map(record => studentRecordForViewer(record, req.user));
   let moduleConfig = config;
   if (req.params.module === 'examinations') {
     const teacherSchoolIds = req.user.role === 'DIRECTOR'
@@ -234,8 +299,34 @@ router.post('/:module', async (req, res) => {
   if (req.params.module === 'students' && req.user.role === 'BURSAR') return res.status(403).json({ message: 'Bursar student access is read-only.' });
   const parsed = payloadSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'A title and record data are required.' });
+  if (req.user.role === 'TEACHER') {
+    const schoolId = await resolveUserSchoolId(req.user);
+    if (!await teacherCanWriteRecord(req.user, req.params.module, parsed.data.data, schoolId)) return res.status(403).json({ message: 'Teachers may record attendance or assessments only for classes and subjects assigned to them.' });
+  }
   if(req.params.module==='payments'){
     const data=parsed.data.data||{};const school=await ensureSchoolAndChart(prisma,await resolveRequestSchool(req));const admission=String(data['Student admission number']||data['Admission number']||'').trim().toUpperCase();const students=await prisma.moduleRecord.findMany({where:{module:'students',schoolId:school.id,deletedAt:null},select:{id:true,data:true}});const student=students.find(item=>String(item.data?.['Admission number']||'').trim().toUpperCase()===admission);if(!student)return res.status(400).json({message:'Choose a student with a registered admission number.'});const method=normalizeChannel(data.Method||data['Payment method']);const reference=String(data['Transaction code']||data.Reference||data['Receipt number']||'').trim();const legacyIdempotency='legacy-'+createHash('sha256').update(JSON.stringify({userId:req.user.id,admission,method,amount:data['Amount (KES)']??data.Amount,reference,date:data.Date||'',title:parsed.data.title})).digest('hex');try{const result=await createStagedPayment({school,userId:req.user.id,recordTitle:parsed.data.title,input:{studentRecordId:student.id,channel:method,transactionCode:reference,amount:Number(data['Amount (KES)']??data.Amount??0),cashAmount:data['Cash amount']!==undefined?Number(data['Cash amount']):undefined,cashbook:'BANK',allocation:String(data['Fee type']||'TUITION').toUpperCase(),item:String(data['In-kind item']||'').toUpperCase().replace(/ /g,'_')||undefined,quantity:data.Quantity?Number(data.Quantity):undefined,unit:data.Unit,unitValue:data['Unit value (KES)']!==undefined?Number(data['Unit value (KES)']):undefined,deliveryReference:data['Delivery note reference'],explanation:data.Explanation||data['Payment explanation'],idempotencyKey:legacyIdempotency}});if(result.conflict)return res.status(409).json({message:'Payment collision detected. It was not posted; check Payment Verification and follow-up alerts.',payment:result.payment,concern:result.concern});const row=await prisma.moduleRecord.findFirst({where:{id:result.payment.paymentRecordId,schoolId:school.id}});return res.status(result.idempotent?200:201).json({record:row,payment:result.payment,accounting:{posted:false,message:'Payment is staged and must be verified before it changes the ledger or student balance.'}});}catch(error){return res.status(error.status||400).json({message:error.message||'Payment could not be staged.'});}
+  }
+  if (req.params.module === 'attendance') {
+    const schoolId = (await resolveRequestSchool(req)).id;
+    const date = parseAttendanceDate(parsed.data.data.Date);
+    const status = clean(parsed.data.data.Status).toUpperCase();
+    if (!date || !['PRESENT','ABSENT','LATE','EXCUSED'].includes(status)) return res.status(400).json({ message: 'Enter a valid attendance date and status.' });
+    const student = await resolveAttendanceStudent(schoolId, parsed.data.data);
+    if (!await teacherCanWriteRecord(req.user, 'attendance', { ...parsed.data.data, Class: student.data?.Class, Section: student.data?.Section }, schoolId)) return res.status(403).json({ message: 'Teachers may mark attendance only for students in their assigned classes.' });
+    try {
+      const entry = await prisma.$transaction(async tx => {
+        const saved = await tx.schoolAttendance.create({ data: {
+          schoolId, studentRecordId: student.id, date, className: String(student.data?.Class || parsed.data.data.Class),
+          section: String(student.data?.Section || '') || null, status, remarks: clean(parsed.data.data.Remarks) || null, recordedById: req.user.id
+        }, include: { student: { select: { id: true, title: true, data: true } } } });
+        await tx.auditLog.create({ data: { schoolId, userId: req.user.id, action: 'RECORD_ATTENDANCE', entity: 'SchoolAttendance', entityId: saved.id, details: { studentRecordId: student.id, date: parsed.data.data.Date, status } } });
+        return saved;
+      });
+      return res.status(201).json({ record: attendanceView(entry), attendance: entry });
+    } catch (error) {
+      if (error.code === 'P2002') return res.status(409).json({ message: 'Attendance has already been recorded for this student on that date. Edit the existing entry instead.' });
+      throw error;
+    }
   }
   let row;
   if (req.params.module === 'students') {
@@ -284,7 +375,34 @@ router.patch('/:module/:id', async (req, res) => {
   if (!parsed.success) return res.status(400).json({ message: 'Invalid record data.' });
   const schoolWhere = await moduleSchoolWhere(req.user, { id: req.params.id, module: req.params.module, deletedAt: null });
   const existing = await prisma.moduleRecord.findFirst({ where: schoolWhere });
+  if (!existing && req.params.module === 'attendance') {
+    const schoolId = (await resolveRequestSchool(req)).id;
+    const attendance = await prisma.schoolAttendance.findFirst({ where: { id: req.params.id, schoolId, archivedAt: null }, include: { student: { select: { id: true, title: true, data: true } } } });
+    if (!attendance) return res.status(404).json({ message: 'Record not found.' });
+    const merged = { ...attendanceView(attendance).data, ...(parsed.data.data || {}) };
+    if (clean(merged['Student record ID']) !== attendance.studentRecordId || normalized(merged.Class) !== normalized(attendance.className)) return res.status(400).json({ message: 'The student and class on an attendance entry are fixed. Archive the entry and record the correct student if it was entered incorrectly.' });
+    const date = parseAttendanceDate(merged.Date);
+    const status = clean(merged.Status).toUpperCase();
+    if (!date || !['PRESENT','ABSENT','LATE','EXCUSED'].includes(status)) return res.status(400).json({ message: 'Enter a valid attendance date and status.' });
+    if (!await teacherCanWriteRecord(req.user, 'attendance', { ...merged, Class: attendance.className, Section: attendance.section }, schoolId)) return res.status(403).json({ message: 'Teachers may change attendance only for their assigned classes.' });
+    try {
+      const updated = await prisma.$transaction(async tx => {
+        const saved = await tx.schoolAttendance.update({ where: { id: attendance.id }, data: { date, status, remarks: clean(merged.Remarks) || null }, include: { student: { select: { id: true, title: true, data: true } } } });
+        await tx.auditLog.create({ data: { schoolId, userId: req.user.id, action: 'UPDATE_ATTENDANCE', entity: 'SchoolAttendance', entityId: saved.id, details: { date: merged.Date, status } } });
+        return saved;
+      });
+      return res.json({ record: attendanceView(updated) });
+    } catch (error) {
+      if (error.code === 'P2002') return res.status(409).json({ message: 'Attendance already exists for this student on that date.' });
+      throw error;
+    }
+  }
   if (!existing) return res.status(404).json({ message: 'Record not found.' });
+  if (req.user.role === 'TEACHER') {
+    const schoolId = await resolveUserSchoolId(req.user);
+    const nextData = { ...(existing.data || {}), ...(parsed.data.data || {}) };
+    if (!await teacherCanWriteRecord(req.user, req.params.module, nextData, schoolId)) return res.status(403).json({ message: 'Teachers may change only attendance or assessments for classes and subjects assigned to them.' });
+  }
   if (['fees','payments','expenses'].includes(req.params.module)) {
     const managed=await findManagedPayment(existing,req.params.module);if(managed)return res.status(409).json({message:`This payment is managed by verification (${managed.status}). Resolve or verify it in Payment Verification before making a correction.`});
     const posted=await findPostedFinancialJournal(existing,req.params.module);
@@ -330,6 +448,17 @@ router.delete('/:module/:id', async (req, res) => {
   if (!['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER'].includes(req.user.role)) return res.status(403).json({ message: 'Only authorized administrators can archive records.' });
   const schoolWhere = await moduleSchoolWhere(req.user, { id: req.params.id, module: req.params.module, deletedAt: null });
   const existing = await prisma.moduleRecord.findFirst({ where: schoolWhere });
+  if (!existing && req.params.module === 'attendance') {
+    const schoolId = (await resolveRequestSchool(req)).id;
+    const entry = await prisma.schoolAttendance.findFirst({ where: { id: req.params.id, schoolId, archivedAt: null } });
+    if (!entry) return res.status(404).json({ message: 'Record not found.' });
+    const reason = String(req.body?.reason || req.query?.reason || 'Archived by authorized administrator');
+    await prisma.$transaction([
+      prisma.schoolAttendance.update({ where: { id: entry.id }, data: { archivedAt: new Date(), archivedById: req.user.id, archiveReason: reason } }),
+      prisma.auditLog.create({ data: { schoolId, userId: req.user.id, action: 'ARCHIVE_ATTENDANCE', entity: 'SchoolAttendance', entityId: entry.id, details: { reason } } })
+    ]);
+    return res.json({ message: 'Attendance record archived and retained in history.' });
+  }
   if (!existing) return res.status(404).json({ message: 'Record not found.' });
   if (['fees','payments','expenses'].includes(req.params.module)) {
     const managed=await findManagedPayment(existing,req.params.module);if(managed)return res.status(409).json({message:`This payment is managed by verification (${managed.status}) and cannot be deleted here.`});
@@ -349,6 +478,17 @@ router.post('/:module/:id/restore', async (req, res) => {
   if (!['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER'].includes(req.user.role)) return res.status(403).json({ message: 'Only authorized administrators can restore records.' });
   const schoolWhere = await moduleSchoolWhere(req.user, { id: req.params.id, module: req.params.module, deletedAt: { not: null } });
   const existing = await prisma.moduleRecord.findFirst({ where: schoolWhere });
+  if (!existing && req.params.module === 'attendance') {
+    const schoolId = (await resolveRequestSchool(req)).id;
+    const entry = await prisma.schoolAttendance.findFirst({ where: { id: req.params.id, schoolId, archivedAt: { not: null } } });
+    if (!entry) return res.status(404).json({ message: 'Archived attendance record not found.' });
+    const saved = await prisma.$transaction(async tx => {
+      const restoredEntry = await tx.schoolAttendance.update({ where: { id: entry.id }, data: { archivedAt: null, archivedById: null, archiveReason: null }, include: { student: { select: { id: true, title: true, data: true } } } });
+      await tx.auditLog.create({ data: { schoolId, userId: req.user.id, action: 'RESTORE_ATTENDANCE', entity: 'SchoolAttendance', entityId: entry.id, details: { reason: String(req.body?.reason || 'Restored by authorized administrator') } } });
+      return restoredEntry;
+    });
+    return res.json({ record: attendanceView(saved), message: 'Attendance record restored.' });
+  }
   if (!existing) return res.status(404).json({ message: 'Archived record not found.' });
   const restored = await prisma.$transaction(async tx => {
     const row = await tx.moduleRecord.update({ where: { id: existing.id }, data: { deletedAt: null, deletedById: null, deleteReason: null } });

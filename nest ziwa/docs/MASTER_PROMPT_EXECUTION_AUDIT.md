@@ -1,0 +1,78 @@
+# Master Prompt Execution Audit
+
+**Audit date:** 2026-12-06  
+**Branch:** `codex/full-implementation-2026-12-06`  
+**Scope:** Source and schema review against the supplied Nest Ziwa v1.4 master development prompt.  
+**Production status:** No deployment, production configuration change, or production database operation was performed.
+
+This report records the current source state and distinguishes implemented source workflows from features verified end to end. A page, route, schema model, or green frontend build alone is not evidence that a complete operational workflow exists.
+
+## Existing architecture and working areas
+
+- React 18/Vite frontend, Express API, PostgreSQL/Prisma persistence.
+- Authentication uses bcrypt password hashes, access sessions, rotating refresh sessions, account lockout, TOTP MFA, and time-limited account-link/password-reset tokens. Privileged MFA recovery UX remains incomplete.
+- Generic `ModuleRecord` supports school-owned registers, record history, archival/restore, drafts, student photos, and Excel import/review/forward workflows.
+- Student admission-number suggestions and imports check for collisions within the selected school.
+- Student and parent portals, guardian links, payment prompts, fee/payment summaries, in-kind pledges/movements, academic result records, and transport assignments exist in source.
+- Accounting has school ledgers, journal posting/reversals, budgets, periods, bank transaction review, and legacy payment staging.
+- Salary batches, report-card/newsletter drafting, ID-card generation, file/image exports, PWA offline mutation queue, PWA installation, and service-worker retirement logic exist in source.
+- School isolation fixes are committed in `26bfa34` and `52a70c7`. The attendance/teacher-scope work in the current worktree is not yet committed.
+
+## Requirement-by-requirement findings
+
+| Master prompt area | Current finding | Status |
+|---|---|---|
+| Central student profile | `ModuleRecord` is the operational student identity. The profile joins guardians, results, finance, transport, and contribution data by admission number or student record ID. Attendance, linked document/discipline views, and class/record history are being added. The older normalized `Student`, `Guardian`, `Invoice`, and `ExamResult` models are separate and are not the source used by current routes. | PARTIAL |
+| Student picture security | Photos are stored in `StudentPhoto`, validated/processed, and served through authenticated student-scoped routes. Teacher image access is now assignment-scoped; teacher upload is denied. | IMPLEMENTED IN SOURCE; DB integration not run |
+| Student type and admission classifications | Admission numbers can be generated and checked for duplicates. Student admissions now accept validated residence type, transport status, and combinable funding categories. Existing rows remain valid with these optional fields absent. Fee rules are deliberately not inferred from these classifications and remain a separate incomplete workflow. | PARTIAL; classifications implemented |
+| School section/class/stream | A school-scoped `classes` register and static class options exist. Class and section options are not consistently sourced from active school configuration; student promotion/enrolment history is only generic record history. | PARTIAL |
+| Multi-school administration | `School`, `SchoolLink`, `schoolId` filters, and Director workspaces exist. Recent route work scopes accounting, student hub, imports, salary, notifications, audit, and transport. Dedicated legacy `Student`, `Staff`, `ClassRoom`, `Subject`, `Attendance`, `InventoryItem`, `Supplier`, `Purchase`, `TransportRoute`, and `Announcement` models are not uniformly school-owned or used by current workflows. Database-wide isolation is not yet proven. | PARTIAL / HIGH RISK UNTIL DB TEST |
+| Student financial and transport integration | Payment verification, accounting journals, student balance summaries, in-kind movements, and school-scoped transport assignments exist. Fee structures, invoice allocations/shared payment splitting, complete transport payment history, and transport change history are not fully modeled as one linked ledger. | PARTIAL |
+| Stores and contributions | Pledges and received in-kind movements are linked to student record IDs and kept distinct from cash payments. Configurable expected quantities, contribution periods/prices, stock receipt/issue/adjustment ledger, supplier purchasing, and inventory reconciliation are incomplete. | PARTIAL |
+| Form reset and duplicate submissions | Several workflows reset after a successful response and staged financial workflows use idempotency. There is no verified system-wide audit of every form. Generic JSON attendance previously had no database uniqueness rule; the new normalized attendance ledger adds one for new entries. Other generic module entries can still duplicate without module-specific constraints. | PARTIAL |
+| Academic/CBC | Conventional examination marks, class lists, imports, charts, and report cards exist. CBC EE/ME/AE/BE descriptors, configurable grading/ranking policy, current KICD/KNEC catalogue validation, subject/class assignment integrity, and result correction workflows are incomplete or unverified. Teacher student/result access is now filtered by recorded class/subject assignments. | PARTIAL |
+| Attendance | Generic register existed without durable student foreign keys or robust duplicate prevention. A new `SchoolAttendance` model/API path binds attendance to student record and school, enforces one row per student/day, and supports edit/archive/restore. Existing generic attendance records are retained and remain readable. | IMPLEMENTED IN SOURCE; migration/DB integration pending |
+| Staff and teacher records | HR is a generic register and payroll batches reference generic HR records. The normalized `Staff` model is disconnected; staff identifiers, assignments, qualifications, employment workflows, and consistent cross-module references are incomplete. | PARTIAL |
+| Password reset | Hashed, expiring, single-use account tokens, generic request responses, rate limits, session revocation, and explicit mail configuration failure handling exist. A prior report records an unresolved integration-test replay 404/400 mismatch that still needs a database-backed reproduction. | SOURCE IMPLEMENTED; INTEGRATION UNVERIFIED |
+| Documents/imports/exports | Excel upload preview/matching/merge/forwarding and several PDF/Word/Excel/HTML exports exist. `documents` is currently a metadata register; secure per-student file storage, versioning, previews, OCR review, antivirus quarantine, and several requested reports are missing. | PARTIAL |
+| Financial accountability | Managed payment verification, journal posting/reversal, unique idempotency keys, bank review, and school-level ledgers exist. Some legacy financial ModuleRecords remain alongside dedicated payment/journal models; reconciliation and allocation edge cases need DB integration tests. | PARTIAL |
+| Roles and permissions | Role/module rules and route checks exist. Teachers are now limited to assigned class/subject data for student/profile, attendance, and results. The API does not yet use one complete centralized, granular permission engine across all dedicated models. | PARTIAL |
+| Notifications | Notifications now carry school ownership for new producers and are filtered by school/role. Old notifications with no determinable school remain stored but are not shown in tenant feeds. Email/SMS/WhatsApp delivery is partial or stubbed. | PARTIAL |
+| Dashboards | Role dashboards and summary views exist. Coverage of every requested actual-data metric and all-school consolidated comparisons is incomplete. | PARTIAL |
+| UI/usability | Responsive React UI, searchable student selector, notices, loading/error states, and PWA install experience exist. Some class options are static; pagination/sorting and accessibility need a broader audit. | PARTIAL |
+| Database integrity/migrations | Additive school-ownership and attendance migrations are present; schema validation and client generation pass. Attendance migration has not been applied to a development/test database. Several older normalized models remain unused and unscoped. | PARTIAL / MIGRATION UNVERIFIED |
+| Security/privacy/backups | Hashing, sessions, input validation, rate limits, private photo responses, and audit records exist. Non-privileged student views now redact health/contact fields. Audit immutability, CSRF/cookie review, malware scanning, off-host backup scheduling, and restore drills are not verified in the current environment. | PARTIAL |
+| QA | Focused unit/static tests and production client build pass. Full isolated API/database integration and browser E2E workflows were not run because no disposable database is configured and Docker access is unavailable. | PARTIAL / BLOCKED ON LOCAL DB |
+| External providers | Mock payment/salary workflows are not real money movement. M-Pesa/Airtel, SMS, WhatsApp sending, and live provider callbacks need provider-specific adapters, approved credentials, and sandbox testing. | NOT LIVE |
+
+## Work completed in the current implementation pass
+
+1. Removed cross-school reads/writes found in accounting student balances and legacy posting, student/parent hub, transport, salary staff selection, admission suggestions, teacher selection, imports, audit, and notifications.
+2. Added school ownership to audit and notification records with additive migration/backfill for audit rows that can be attributed to a user's school.
+3. Added class/subject-scoped teacher visibility and write checks for assigned attendance and assessments, with health/contact field redaction.
+4. Added a normalized attendance ledger keyed to the existing student `ModuleRecord`, with per-student/day uniqueness, school ownership, audit entries, and archive/restore support.
+5. Expanded student profile API/UI to include real linked attendance, academic, financial, transport, contribution, document, discipline, and record-history sections where source data is safely attributable.
+6. Added admission form selectors and server validation for optional residence, transport, and combinable funding classifications; no existing admissions or billing amounts were rewritten.
+
+## Migration requirements
+
+- `20261206090000_school_scoped_audit_notifications`: additive nullable school fields, attribution backfill, indexes, and foreign keys. No notification rows are deleted; unassigned historic alerts remain unassigned.
+- `20261206110000_school_attendance_ledger`: additive `SchoolAttendance` table, school/student/user foreign keys, archive fields, indexes, and a unique student/date constraint. Existing generic attendance rows are not deleted or rewritten.
+- Both migrations require execution on an isolated development/test PostgreSQL database and review of generated SQL before any production deployment. No database has been modified in this work session.
+
+## Next implementation order
+
+1. Finish the current teacher-scope and student-profile/attendance pass; test API behavior with the isolated integration suite, including cross-school IDs, double submissions, archive/restore, and privacy redaction.
+2. Integrate school class/stream configuration into student records without changing existing admissions or assuming curriculum/fee values.
+3. Close inventory/contribution expectations and stock movement workflows with unique references and school ownership.
+4. Improve assessment/CBC configuration and result correction/import workflows based on school-approved curriculum data.
+5. Unify file/document records and staff/student identities incrementally; preserve existing JSON records and legacy data.
+6. Complete permissions, MFA recovery, upload quarantine, backup/restore evidence, and provider-specific integrations only with the required isolated infrastructure and approved credentials.
+7. Run database-backed cross-school/security tests, browser workflows, and the final deployment-readiness audit. Production remains out of scope until separately approved.
+
+## Current verification limits
+
+- Source tests cover permission logic, school-scope regressions, admission name matching, and security helpers.
+- Prisma schema validation/client generation and frontend production build are available locally.
+- Full database integration, migration execution, multi-device offline conflict tests, browser E2E, and live providers remain unverified.
+- This audit does not certify operational readiness; it is the working completion matrix for the authorized implementation roadmap.

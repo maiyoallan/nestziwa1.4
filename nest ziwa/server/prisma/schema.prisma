@@ -82,6 +82,7 @@ model User {
   salaryRuns SalaryRun[] @relation("SalaryRunCreator")
   confirmedSalaryRuns SalaryRun[] @relation("SalaryRunConfirmer")
   transportAssignments TransportAssignment[] @relation("TransportAssignmentCreator")
+  recordedAttendance SchoolAttendance[] @relation("AttendanceRecorder")
   createdImportBatches ImportBatch[] @relation("ImportBatchCreator")
   sentImportForwards ImportForward[] @relation("ImportForwardSender")
   receivedImportForwards ImportForward[] @relation("ImportForwardRecipient")
@@ -303,6 +304,7 @@ model ModuleRecord {
   importsAsMerged ImportRow[] @relation("ImportMergedRecord")
   histories RecordHistory[] @relation("ModuleRecordHistory")
   drafts RecordDraft[] @relation("ModuleRecordDraft")
+  attendanceEntries SchoolAttendance[] @relation("AttendanceStudent")
   @@index([module, createdAt])
 }
 model ImportBatch {
@@ -517,6 +519,30 @@ model School {
   importBatches ImportBatch[] @relation("ImportSchool")
   auditLogs AuditLog[] @relation("AuditSchool")
   notifications Notification[] @relation("NotificationSchool")
+  attendanceEntries SchoolAttendance[]
+}
+
+model SchoolAttendance {
+  id String @id @default(cuid())
+  schoolId String
+  studentRecordId String
+  date DateTime @db.Date
+  className String
+  section String?
+  status String
+  remarks String?
+  recordedById String
+  archivedAt DateTime?
+  archivedById String?
+  archiveReason String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  student ModuleRecord @relation("AttendanceStudent", fields: [studentRecordId], references: [id], onDelete: Restrict)
+  recordedBy User @relation("AttendanceRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+  @@unique([studentRecordId, date])
+  @@index([schoolId, className, date])
+  @@index([studentRecordId, date])
 }
 model SchoolLink {
   id String @id @default(cuid())

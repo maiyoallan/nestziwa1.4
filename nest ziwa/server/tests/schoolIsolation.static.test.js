@@ -104,3 +104,30 @@ test('audit and notification data carry school ownership and are filtered on rea
   assert.match(director, /auditLog\.findMany\(\{where,include/);
   assert.match(director, /auditLog\.count\(\{where\}\)/);
 });
+
+test('teacher student, photo, attendance, and result access is tied to assigned classes', async () => {
+  const records = await source('routes/records.js');
+  const hub = await source('routes/studentHub.js');
+  const academic = await source('utils/academicScope.js');
+  assert.match(records, /assignments\.some\(assignment => assignmentMatchesStudent\(assignment, student\.data\)\)/);
+  assert.match(records, /teacherCanReadStudent\(req\.user, record\)/);
+  assert.match(records, /Teachers cannot change student profile photos/);
+  assert.match(records, /teacherCanWriteRecord\(req\.user, req\.params\.module/);
+  assert.match(hub, /req\.user\.role === 'TEACHER'\) return teacherCanReadStudent/);
+  assert.match(academic, /module: 'academics', deletedAt: null/);
+  assert.match(academic, /assignedSubject === recordSubject/);
+});
+
+test('attendance writes use a school-owned student ledger with duplicate and archive controls', async () => {
+  const schema = await readFile(path.resolve(here, '..', 'prisma', 'schema.prisma'), 'utf8');
+  const migration = await readFile(path.resolve(here, '..', 'prisma', 'migrations', '20261206110000_school_attendance_ledger', 'migration.sql'), 'utf8');
+  const records = await source('routes/records.js');
+  const hub = await source('routes/studentHub.js');
+  assert.match(schema, /model SchoolAttendance \{[\s\S]*?@@unique\(\[studentRecordId, date\]\)/);
+  assert.match(migration, /CREATE UNIQUE INDEX "SchoolAttendance_studentRecordId_date_key"/);
+  assert.match(records, /schoolAttendance\.create\(/);
+  assert.match(records, /Attendance has already been recorded for this student on that date/);
+  assert.match(records, /ARCHIVE_ATTENDANCE/);
+  assert.match(records, /RESTORE_ATTENDANCE/);
+  assert.match(hub, /schoolAttendance\.findMany\(\{ where: \{ schoolId, studentRecordId: record\.id/);
+});

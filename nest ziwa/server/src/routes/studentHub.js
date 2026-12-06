@@ -5,9 +5,16 @@ import { IN_KIND_ITEMS, ITEM_UNITS } from '../services/paymentService.js';
 import { z } from 'zod';
 import { isCurrentAcademicRecord } from '../utils/historicalRecords.js';
 import { moduleSchoolWhere, resolveRequestSchool } from '../utils/schoolScope.js';
+import { teacherCanReadStudent } from '../utils/academicScope.js';
 
 const router = Router();
 const admissionOf = record => String(record?.data?.['Admission number'] || '').trim().toUpperCase();
+const isStudentLinkedData = (data, record) => {
+  const id = String(data?.['Student record ID'] || data?.studentRecordId || '').trim();
+  if (id) return id === record.id;
+  const admission = String(data?.['Student admission number'] || data?.['Admission number'] || '').trim().toUpperCase();
+  return Boolean(admission && admission === admissionOf(record));
+};
 const guardianAdmission = record => String(record?.data?.['Student admission number'] || record?.data?.['Admission number'] || '').split(/[,;\s]+/).map(value => value.trim().toUpperCase()).filter(Boolean);
 const contactKeys = data => [
   data?.Email ? `e:${String(data.Email).trim().toLowerCase()}` : '',
@@ -29,6 +36,7 @@ async function canReadStudent(req, record) {
     const link = await prisma.studentAccount.findUnique({ where: { userId: req.user.id } });
     return link?.recordId === record.id;
   }
+  if (req.user.role === 'TEACHER') return teacherCanReadStudent(req.user, record);
   if (req.user.role === 'PARENT') return record.schoolId === req.user.schoolId && (await parentAdmissions(req.user, record.schoolId)).includes(admissionOf(record));
   return Boolean(modules.students.roles.includes(req.user.role) || ['BURSAR','TRANSPORT_MANAGER','DIRECTOR'].includes(req.user.role));
 }
@@ -39,7 +47,7 @@ async function financialSummary(record, schoolId) {
     prisma.moduleRecord.findMany({ where: { schoolId, module: { in: ['fees','payments'] }, deletedAt: null }, select: { module: true, title: true, data: true } }),
     prisma.inKindPledge.findMany({ where: { schoolId, admissionNumber, status: { not: 'CANCELLED' } } }),
     prisma.inKindMovement.findMany({ where: { schoolId, admissionNumber } }),
-    prisma.transportAssignment.findMany({ where: { schoolId, studentRecordId: record.id, status: 'ACTIVE' }, include: { vehicle: { include: { route: true } }, route: true } })
+    prisma.transportAssignment.findMany({ where: { schoolId, studentRecordId: record.id }, include: { vehicle: { include: { route: true } }, route: true }, orderBy: { assignedAt: 'desc' } })
   ]);
   let fees = 0, paid = 0, transportFees = 0, transportPaid = 0;
   for (const row of rows) {
@@ -62,7 +70,7 @@ async function financialSummary(record, schoolId) {
       if (isTransport) transportPaid += amount;
     }
   }
-  if (transportFees === 0) { transportFees = assignments.reduce((sum, assignment) => sum + Number(assignment.feeAmount), 0); fees += transportFees; }
+  if (transportFees === 0) { transportFees = assignments.filter(assignment => assignment.status === 'ACTIVE').reduce((sum, assignment) => sum + Number(assignment.feeAmount), 0); fees += transportFees; }
   const itemBalances = ['MAIZE','BEANS','MILLET','REAM_PAPER'].map(item => {
     const itemPledges = pledges.filter(row => row.item === item);
     const itemMovements = movements.filter(row => row.item === item);
@@ -82,11 +90,19 @@ async function financialSummary(record, schoolId) {
 
 async function buildHub(record, schoolId, viewer) {
   const admissionNumber = admissionOf(record);
-  const [photo, guardians, exams, financial] = await Promise.all([
+  const canViewFinancial = ['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','BURSAR','DIRECTOR','PARENT','STUDENT'].includes(viewer?.role);
+  const [photo, guardians, exams, financial, attendance, documents, discipline, history, transportOnly] = await Promise.all([
     prisma.studentPhoto.findUnique({ where: { recordId: record.id }, select: { updatedAt: true } }),
     prisma.moduleRecord.findMany({ where: { schoolId, module: 'guardians', deletedAt: null }, select: { id: true, title: true, data: true } }),
     prisma.moduleRecord.findMany({ where: { schoolId, module: 'examinations', deletedAt: null }, orderBy: { updatedAt: 'desc' }, take: 500 }),
-    financialSummary(record, schoolId)
+    canViewFinancial ? financialSummary(record, schoolId) : Promise.resolve(null),
+    prisma.schoolAttendance.findMany({ where: { schoolId, studentRecordId: record.id, archivedAt: null }, include: { recordedBy: { select: { name: true } } }, orderBy: { date: 'desc' }, take: 500 }),
+    prisma.moduleRecord.findMany({ where: { schoolId, module: 'documents', deletedAt: null }, orderBy: { updatedAt: 'desc' }, take: 500 }),
+    prisma.moduleRecord.findMany({ where: { schoolId, module: 'discipline', deletedAt: null }, orderBy: { updatedAt: 'desc' }, take: 500 }),
+    prisma.recordHistory.findMany({ where: { recordId: record.id }, include: { user: { select: { name: true, role: true } } }, orderBy: { createdAt: 'desc' }, take: 200 }),
+    viewer?.role === 'TRANSPORT_MANAGER' ? prisma.transportAssignment.findMany({
+      where: { schoolId, studentRecordId: record.id }, include: { vehicle: { include: { route: true } }, route: true }, orderBy: { assignedAt: 'desc' }
+    }) : Promise.resolve([])
   ]);
   const linkedGuardians = guardians.filter(row => guardianAdmission(row).includes(admissionNumber));
   const siblingAdmissions = new Set(linkedGuardians.flatMap(guardianAdmission));
@@ -94,7 +110,7 @@ async function buildHub(record, schoolId, viewer) {
     const email = String(viewer.email || '').trim().toLowerCase();
     siblingAdmissions.clear();
     if (record.schoolId === viewer.schoolId) guardians.filter(row => String(row.data?.Email || '').trim().toLowerCase() === email).flatMap(guardianAdmission).forEach(value => siblingAdmissions.add(value));
-  } else if (viewer?.role === 'STUDENT') siblingAdmissions.clear();
+  } else if (viewer?.role === 'STUDENT' || viewer?.role === 'TEACHER') siblingAdmissions.clear();
   else {
     const currentKeys = new Set(linkedGuardians.flatMap(row => contactKeys(row.data || {})));
     if (currentKeys.size) for (const guardian of guardians) if (contactKeys(guardian.data || {}).some(key => currentKeys.has(key))) guardianAdmission(guardian).forEach(value => siblingAdmissions.add(value));
@@ -103,11 +119,36 @@ async function buildHub(record, schoolId, viewer) {
   const studentRows = siblingAdmissions.size ? await prisma.moduleRecord.findMany({ where: { schoolId, module: 'students', deletedAt: null }, select: { id: true, title: true, data: true } }) : [];
   const siblings = studentRows.filter(row => siblingAdmissions.has(admissionOf(row))).map(row => ({ id: row.id, title: row.title, data: row.data }));
   const results = exams.filter(row => String(row.data?.['Student admission number'] || row.data?.['Admission number'] || '').trim().toUpperCase() === admissionNumber);
+  const linkedDocuments = documents.filter(row => isStudentLinkedData(row.data, record));
+  const linkedDiscipline = discipline.filter(row => isStudentLinkedData(row.data, record));
+  const classHistory = history.filter(row => row.before?.data?.Class !== row.after?.data?.Class).map(row => ({
+    id: row.id, from: row.before?.data?.Class || '', to: row.after?.data?.Class || '',
+    date: row.createdAt, reason: row.reason || '', changedBy: row.user?.name || 'School staff'
+  }));
+  const mayViewSensitive = ['SYSTEM_OWNER','SYSTEM_ADMIN','HEADTEACHER','ADMISSIONS','DIRECTOR','PARENT','STUDENT'].includes(viewer?.role);
+  const profileRecord = mayViewSensitive ? record : {
+    ...record,
+    data: Object.fromEntries(Object.entries(record.data || {}).filter(([key]) => !/medical|health|emergency|allerg|medication|diagnos|disability|guardian|parent|phone|email|address/i.test(key)))
+  };
+  const mayViewGuardianContacts = mayViewSensitive;
+  const visibleGuardians = linkedGuardians.map(row => ({
+    name: row.data?.['Full name'] || row.title,
+    ...(mayViewGuardianContacts ? { phone: row.data?.Phone || row.data?.['Phone number'] || row.data?.['WhatsApp number'] || '', email: row.data?.Email || '' } : {})
+  }));
+  const visibleDocuments = mayViewSensitive ? linkedDocuments : [];
+  const visibleDiscipline = mayViewSensitive ? linkedDiscipline : [];
+  const transportAssignments = financial?.transportAssignments || transportOnly.map(({ id, status, billingCycle, assignedAt, endedAt, vehicle, route }) => ({ id, status, billingCycle, assignedAt, endedAt, vehicle, route }));
+  const visibleHistory = mayViewSensitive ? history : history.map(row => ({
+    ...row,
+    before: row.before ? { ...row.before, data: row.before.data ? Object.fromEntries(Object.entries(row.before.data).filter(([key]) => !/medical|health|emergency|allerg|medication|diagnos|disability|guardian|parent|phone|email|address/i.test(key))) : undefined } : null,
+    after: row.after ? { ...row.after, data: row.after.data ? Object.fromEntries(Object.entries(row.after.data).filter(([key]) => !/medical|health|emergency|allerg|medication|diagnos|disability|guardian|parent|phone|email|address/i.test(key))) : undefined } : null
+  }));
   return {
-    record,
+    record: profileRecord,
     photoUrl: photo ? `/api/student-hub/${record.id}/photo?v=${photo.updatedAt.getTime()}` : null,
-    guardians: linkedGuardians.map(row => ({ name: row.data?.['Full name'] || row.title, phone: row.data?.Phone || row.data?.['Phone number'] || row.data?.['WhatsApp number'] || '', email: row.data?.Email || '' })),
-    siblings, results, ...financial
+    guardians: visibleGuardians,
+    siblings, results, attendance, documents: visibleDocuments, discipline: visibleDiscipline,
+    history: visibleHistory, classHistory, financialAccess: canViewFinancial, ...(financial || {}), transportAssignments
   };
 }
 
