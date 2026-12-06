@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../db.js';
 import { resolveRequestSchool } from '../utils/schoolScope.js';
-import { isValidStockQuantity, nextStockBalance, stockMovementError } from '../utils/inventoryLedger.js';
+import { calculateProcurementReceipt, isValidStockQuantity, nextStockBalance, stockMovementError } from '../utils/inventoryLedger.js';
 
 const router = Router();
 const READ_ROLES = ['SYSTEM_OWNER', 'SYSTEM_ADMIN', 'HEADTEACHER', 'BURSAR', 'STOREKEEPER', 'DIRECTOR'];
@@ -18,6 +18,12 @@ const itemInput = z.object({
 const movementInput = z.object({
   movementType: z.enum(['RECEIPT', 'ISSUE', 'ADJUSTMENT']),
   direction: z.enum(['IN', 'OUT']),
+  quantity: z.number().finite().positive().max(999999999.999),
+  referenceCode: z.string().trim().min(2).max(80),
+  note: z.string().trim().max(500).optional().default(''),
+}).refine(data => isValidStockQuantity(data.quantity), { message: 'Quantity must be positive and use at most three decimal places.' });
+const procurementReceiptInput = z.object({
+  itemId: z.string().min(1).max(100),
   quantity: z.number().finite().positive().max(999999999.999),
   referenceCode: z.string().trim().min(2).max(80),
   note: z.string().trim().max(500).optional().default(''),
@@ -98,6 +104,55 @@ router.post('/items/:itemId/movements', async (req, res) => {
   } catch (error) {
     if (error.code === 'P2002') return res.status(409).json({ message: 'That stock reference has already been recorded in this school.' });
     if (error.code === 'P2034') return res.status(409).json({ message: 'Another stock update was recorded at the same time. Reload the balance and retry with the same reference.' });
+    if (error.status) return res.status(error.status).json({ message: error.message });
+    throw error;
+  }
+});
+
+router.post('/procurement/:recordId/receive', async (req, res) => {
+  if (!requireRole(req, res, WRITE_ROLES)) return;
+  const parsed = procurementReceiptInput.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ message: 'Choose a stock item and enter a valid received quantity and unique delivery reference.' });
+  const school = await resolveRequestSchool(req);
+  const input = parsed.data;
+  try {
+    const receipt = await prisma.$transaction(async tx => {
+      const lockedOrder = await tx.$queryRaw`SELECT "id" FROM "ModuleRecord" WHERE "id" = ${req.params.recordId} AND "schoolId" = ${school.id} AND "module" = 'procurement' AND "deletedAt" IS NULL FOR UPDATE`;
+      if (!lockedOrder.length) throw Object.assign(new Error('Procurement record not found in this school.'), { status: 404 });
+      const order = await tx.moduleRecord.findUnique({ where: { id: req.params.recordId } });
+      const data = order.data || {};
+      const status = String(data.Status || '').trim().toUpperCase();
+      if (!['APPROVED', 'ORDERED', 'PARTIALLY RECEIVED'].includes(status)) throw Object.assign(new Error('Only approved or ordered procurement can be received.'), { status: 409 });
+      const planned = Number(data.Quantity);
+      if (!isValidStockQuantity(planned)) throw Object.assign(new Error('Procurement quantity is missing or invalid. Correct the purchase record before receiving goods.'), { status: 400 });
+      const previous = await tx.stockMovement.findMany({ where: { schoolId: school.id, sourceRecordId: order.id, movementType: 'PROCUREMENT_RECEIPT' }, select: { quantity: true } });
+      const receivedMilli = previous.reduce((sum, row) => sum + Math.round(Number(row.quantity) * 1000), 0);
+      const progress = calculateProcurementReceipt(planned, receivedMilli / 1000, input.quantity);
+      const lockedItem = await tx.$queryRaw`SELECT "id" FROM "StockItem" WHERE "id" = ${input.itemId} AND "schoolId" = ${school.id} AND "archivedAt" IS NULL FOR UPDATE`;
+      if (!lockedItem.length) throw Object.assign(new Error('Active stock item not found in this school.'), { status: 404 });
+      const item = await tx.stockItem.findUnique({ where: { id: input.itemId } });
+      const procurementName = String(data.Item || '').trim().toUpperCase();
+      if (!procurementName || ![item.name, item.itemCode].some(value => String(value).trim().toUpperCase() === procurementName)) {
+        throw Object.assign(new Error('The selected stock item must match the item named on the procurement record.'), { status: 400 });
+      }
+      const current = Number(item.currentQuantity);
+      const next = nextStockBalance(current, input.quantity, 'IN');
+      const saved = await tx.stockMovement.create({ data: {
+        schoolId: school.id, itemId: item.id, sourceRecordId: order.id,
+        movementType: 'PROCUREMENT_RECEIPT', direction: 'IN', quantity: input.quantity,
+        referenceCode: input.referenceCode.toUpperCase(), note: input.note || null, recordedById: req.user.id,
+      } });
+      const updatedItem = await tx.stockItem.update({ where: { id: item.id }, data: { currentQuantity: next } });
+      const nextStatus = progress.complete ? 'RECEIVED' : 'PARTIALLY RECEIVED';
+      const updatedOrder = await tx.moduleRecord.update({ where: { id: order.id }, data: { data: { ...data, 'Received quantity': progress.received, Status: nextStatus } } });
+      await tx.recordHistory.create({ data: { recordId: order.id, userId: req.user.id, action: 'PROCUREMENT_RECEIPT', before: { title: order.title, data }, after: { title: updatedOrder.title, data: updatedOrder.data }, reason: input.note || null } });
+      await tx.auditLog.create({ data: { schoolId: school.id, userId: req.user.id, action: 'PROCUREMENT_STOCK_RECEIPT', entity: 'StockMovement', entityId: saved.id, details: { procurementRecordId: order.id, itemId: item.id, referenceCode: saved.referenceCode, quantity: input.quantity } } });
+      return { movement: saved, item: updatedItem, procurement: updatedOrder };
+    }, { isolationLevel: 'Serializable' });
+    res.status(201).json({ movement: jsonMovement(receipt.movement), item: jsonItem(receipt.item), procurement: receipt.procurement });
+  } catch (error) {
+    if (error.code === 'P2002') return res.status(409).json({ message: 'That receipt reference has already been recorded in this school.' });
+    if (error.code === 'P2034') return res.status(409).json({ message: 'This order or stock balance changed concurrently. Reload the balance and retry with a new receipt reference.' });
     if (error.status) return res.status(error.status).json({ message: error.message });
     throw error;
   }

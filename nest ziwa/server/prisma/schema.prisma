@@ -307,6 +307,7 @@ model ModuleRecord {
   histories RecordHistory[] @relation("ModuleRecordHistory")
   drafts RecordDraft[] @relation("ModuleRecordDraft")
   attendanceEntries SchoolAttendance[] @relation("AttendanceStudent")
+  procurementMovements StockMovement[] @relation("ProcurementStockMovements")
   @@index([module, createdAt])
 }
 model ImportBatch {
@@ -550,6 +551,7 @@ model StockMovement {
   id String @id @default(cuid())
   schoolId String
   itemId String
+  sourceRecordId String?
   movementType String
   direction String
   quantity Decimal @db.Decimal(14,3)
@@ -559,9 +561,11 @@ model StockMovement {
   createdAt DateTime @default(now())
   school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
   item StockItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  sourceRecord ModuleRecord? @relation("ProcurementStockMovements", fields: [sourceRecordId], references: [id], onDelete: Restrict)
   recordedBy User @relation("StockMovementRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
   @@unique([schoolId, referenceCode])
   @@index([schoolId, itemId, createdAt])
+  @@index([schoolId, sourceRecordId])
 }
 
 model SchoolAttendance {

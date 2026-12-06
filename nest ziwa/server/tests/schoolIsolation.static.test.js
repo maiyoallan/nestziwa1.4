@@ -136,6 +136,7 @@ test('inventory ledger has school-owned unique item/reference keys and locked st
   const schema = await readFile(path.resolve(here, '..', 'prisma', 'schema.prisma'), 'utf8');
   const migration = await readFile(path.resolve(here, '..', 'prisma', 'migrations', '20261206140000_school_stock_ledger', 'migration.sql'), 'utf8');
   const inventory = await source('routes/inventory.js');
+  const procurementMigration = await readFile(path.resolve(here, '..', 'prisma', 'migrations', '20261206150000_procurement_stock_receipts', 'migration.sql'), 'utf8');
   assert.match(schema, /model StockItem \{[\s\S]*?@@unique\(\[schoolId, itemCode\]\)/);
   assert.match(schema, /model StockMovement \{[\s\S]*?@@unique\(\[schoolId, referenceCode\]\)/);
   assert.match(migration, /StockMovement_schoolId_referenceCode_key/);
@@ -143,6 +144,11 @@ test('inventory ledger has school-owned unique item/reference keys and locked st
   assert.match(inventory, /"schoolId" = \$\{school\.id\} AND "archivedAt" IS NULL FOR UPDATE/);
   assert.match(inventory, /nextStockBalance\(current, quantity, direction\)/);
   assert.match(inventory, /schoolId: school\.id, userId: req\.user\.id, action: `STOCK_/);
+  assert.match(schema, /model StockMovement \{[\s\S]*?sourceRecordId String\?/);
+  assert.match(procurementMigration, /StockMovement_sourceRecordId_fkey/);
+  assert.match(inventory, /"module" = 'procurement'.*FOR UPDATE/);
+  assert.match(inventory, /calculateProcurementReceipt\(planned, receivedMilli \/ 1000, input\.quantity\)/);
+  assert.match(inventory, /PROCUREMENT_RECEIPT/);
 });
 
 test('MFA recovery routes consume hashed codes once and admin reset revokes sessions', async () => {

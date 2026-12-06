@@ -21,3 +21,12 @@ export function nextStockBalance(current, quantity, direction) {
   if (nextMilli < 0) throw Object.assign(new Error('This issue would make the stock balance negative.'), { status: 409 });
   return nextMilli / 1000;
 }
+
+export function calculateProcurementReceipt(planned, alreadyReceived, quantity) {
+  if (!isValidStockQuantity(planned) || !isValidStockQuantity(quantity)) throw new Error('Ordered and received quantities must be positive values with at most three decimal places.');
+  if (!isValidStockQuantity(alreadyReceived, { allowZero: true })) throw new Error('Previously received quantity is invalid.');
+  const plannedMilli = Math.round(planned * 1000);
+  const totalMilli = Math.round(alreadyReceived * 1000) + Math.round(quantity * 1000);
+  if (totalMilli > plannedMilli) throw Object.assign(new Error(`This receipt exceeds the remaining quantity of ${(plannedMilli - Math.round(alreadyReceived * 1000)) / 1000}.`), { status: 409 });
+  return { received: totalMilli / 1000, remaining: (plannedMilli - totalMilli) / 1000, complete: totalMilli === plannedMilli };
+}
