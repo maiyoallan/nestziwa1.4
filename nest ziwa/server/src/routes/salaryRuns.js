@@ -5,22 +5,17 @@ import { z } from 'zod';
 import { prisma } from '../db.js';
 import { ensureSchoolAndChart, postBalancedEntry } from './accounting.js';
 import { getDisbursementAdapter, paymentRequestHash } from '../services/paymentGatewayService.js';
+import { resolveRequestSchool } from '../utils/schoolScope.js';
+import { roleCan } from '../config/permissions.js';
 
 const router = Router();
 function errorResponse(res, error) { res.status(error.status || 500).json({ message: error.message || 'Salary disbursement could not be completed.' }); }
 async function schoolFor(req, requested='') {
-  if (req.user.role !== 'DIRECTOR') return ensureSchoolAndChart();
-  const schoolId = String(requested || req.query.schoolId || req.body.schoolId || '');
-  const links = await prisma.schoolLink.findMany({ where: { directorId: req.user.id }, include: { school: true } });
-  if (schoolId) {
-    const match = links.find(link => link.schoolId === schoolId);
-    if (!match) throw Object.assign(new Error('You can only pay staff for a school linked to your director account.'), { status: 403 });
-    return match.school;
-  }
-  if (links.length === 1) return links[0].school;
-  throw Object.assign(new Error('Choose a linked school first.'), { status: 400 });
+  const reqSchool = { user: req.user, query: req.query, body: { ...(req.body || {}), ...(requested ? { schoolId: requested } : {}) } };
+  const selected = await resolveRequestSchool(reqSchool);
+  return ensureSchoolAndChart(prisma, selected);
 }
-function authorize(req, res, next) { if (req.user.role !== 'DIRECTOR') return res.status(403).json({ message: 'Only the Director can initiate salary disbursements.' }); next(); }
+function authorize(req, res, next) { if (!roleCan(req.user.role, 'payroll:disburse')) return res.status(403).json({ message: 'Only the Director can initiate salary disbursements.' }); next(); }
 router.use(authorize);
 
 router.get('/staff', async (req, res) => {

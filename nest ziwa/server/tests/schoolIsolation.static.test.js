@@ -111,7 +111,11 @@ test('finance, salary, and transport mutations bind records to the selected scho
   assert.match(accounting, /id:p\.data\.recordId,module:p\.data\.module,schoolId:school\.id,deletedAt:null/);
   assert.match(salary, /module: 'hr', schoolId: school\.id, deletedAt: null/);
   assert.match(salary, /id: \{ in: \[\.\.\.seen\] \}, module: 'hr', schoolId: school\.id/);
+  assert.match(salary, /resolveRequestSchool\(reqSchool\)/);
+  assert.match(salary, /ensureSchoolAndChart\(prisma, selected\)/);
+  assert.doesNotMatch(salary, /ensureSchoolAndChart\(\)/);
   assert.match(transport, /module: 'students', schoolId: school\.id, deletedAt: null/);
+  assert.match(transport, /records:transport:view/);
   assert.match(transport, /transportAssignment\.findFirst\(\{ where: \{ id: req\.params\.id, schoolId: school\.id \} \}\)/);
   assert.doesNotMatch(transport, /where: \{ module: 'students' \}/);
 });

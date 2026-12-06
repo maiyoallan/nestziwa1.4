@@ -60,12 +60,22 @@ test('central permissions preserve staff, notification, communications, and docu
   assert.equal(roleCan('ADMISSIONS', 'documents:review'), false);
   assert.equal(roleCan('PARENT', 'documents:portal'), true);
   assert.equal(roleCan('PARENT', 'documents:review'), false);
+  assert.equal(roleCan('SYSTEM_ADMIN', 'records:transport:edit'), true);
+  assert.equal(roleCan('HEADTEACHER', 'records:transport:edit'), true);
+  assert.equal(roleCan('TRANSPORT_MANAGER', 'records:transport:edit'), true);
+  assert.equal(roleCan('BURSAR', 'records:transport:view'), true);
+  assert.equal(roleCan('DRIVER', 'records:transport:view'), true);
+  assert.equal(roleCan('DIRECTOR', 'records:transport:view'), true);
+  assert.equal(roleCan('BURSAR', 'records:transport:edit'), false);
+  assert.equal(roleCan('DIRECTOR', 'records:transport:edit'), false);
+  assert.equal(roleCan('DIRECTOR', 'payroll:disburse'), true);
+  assert.equal(roleCan('SYSTEM_ADMIN', 'payroll:disburse'), false);
 });
 
 test('legacy route families consult the central permission map for access decisions', async () => {
   const read = name => readFile(path.resolve(here, '..', 'src', 'routes', name), 'utf8');
-  const [users, notifications, newsletters, reportCards, documents] = await Promise.all([
-    read('users.js'), read('notifications.js'), read('newsletters.js'), read('reportCards.js'), read('documents.js'),
+  const [users, notifications, newsletters, reportCards, documents, transport, salaryRuns] = await Promise.all([
+    read('users.js'), read('notifications.js'), read('newsletters.js'), read('reportCards.js'), read('documents.js'), read('transport.js'), read('salaryRuns.js'),
   ]);
   assert.match(users, /roleCan\(req\.user\.role, 'users:manage'\)/);
   assert.match(users, /roleCan\(req\.user\.role, 'users:teacher-list'\)/);
@@ -73,6 +83,8 @@ test('legacy route families consult the central permission map for access decisi
   assert.match(newsletters, /communications:send/);
   assert.match(reportCards, /report-cards:edit/);
   assert.match(documents, /documents:review/);
+  assert.match(transport, /roleCan\(req\.user\.role, permission\)/);
+  assert.match(salaryRuns, /payroll:disburse/);
   assert.doesNotMatch(notifications, /const roles = \[/);
   assert.doesNotMatch(reportCards, /const roles = \[/);
 });

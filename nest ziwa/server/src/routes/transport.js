@@ -5,13 +5,12 @@ import { prisma } from '../db.js';
 import { resolveRequestSchool } from '../utils/schoolScope.js';
 import { ensureSchoolAndChart, postBalancedEntry } from './accounting.js';
 import { duplicateTransportBillingStudents, transportBillingCandidates, transportBillingPreviewToken, transportBillingTotal, validateTransportPeriod } from '../utils/transportBilling.js';
+import { roleCan } from '../config/permissions.js';
 
 const router = Router();
-const readRoles = ['SYSTEM_ADMIN','HEADTEACHER','TRANSPORT_MANAGER','DRIVER','BURSAR','DIRECTOR'];
-const writeRoles = ['SYSTEM_ADMIN','HEADTEACHER','TRANSPORT_MANAGER'];
 function authorize(req, res, write=false) {
-  const allowed = write ? writeRoles : readRoles;
-  if (!allowed.includes(req.user.role)) { res.status(403).json({ message: write ? 'Transport assignment editing access denied.' : 'Transport records access denied.' }); return false; }
+  const permission = write ? 'records:transport:edit' : 'records:transport:view';
+  if (req.user.role === 'SYSTEM_OWNER' || !roleCan(req.user.role, permission)) { res.status(403).json({ message: write ? 'Transport assignment editing access denied.' : 'Transport records access denied.' }); return false; }
   return true;
 }
 async function schoolFor(req) {
