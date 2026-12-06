@@ -10,7 +10,7 @@ This report records the current source state and distinguishes implemented sourc
 ## Existing architecture and working areas
 
 - React 18/Vite frontend, Express API, PostgreSQL/Prisma persistence.
-- Authentication uses bcrypt password hashes, access sessions, rotating refresh sessions, account lockout, TOTP MFA, and time-limited account-link/password-reset tokens. Privileged MFA recovery UX remains incomplete.
+- Authentication uses bcrypt password hashes, access sessions, rotating refresh sessions, account lockout, TOTP MFA, one-time hashed recovery codes, and time-limited account-link/password-reset tokens. Administrators can rate-limited reset another staff member's MFA enrollment, with session revocation and audit logging. Database-backed recovery replay/race tests are still pending.
 - Generic `ModuleRecord` supports school-owned registers, record history, archival/restore, drafts, student photos, and Excel import/review/forward workflows.
 - Student admission-number suggestions and imports check for collisions within the selected school.
 - Student and parent portals, guardian links, payment prompts, fee/payment summaries, in-kind pledges/movements, academic result records, and transport assignments exist in source.
@@ -34,6 +34,7 @@ This report records the current source state and distinguishes implemented sourc
 | Attendance | Generic register existed without durable student foreign keys or robust duplicate prevention. A new `SchoolAttendance` model/API path binds attendance to student record and school, enforces one row per student/day, and supports edit/archive/restore. Existing generic attendance records are retained and remain readable. | IMPLEMENTED IN SOURCE; migration/DB integration pending |
 | Staff and teacher records | HR is a generic register and payroll batches reference generic HR records. The normalized `Staff` model is disconnected; staff identifiers, assignments, qualifications, employment workflows, and consistent cross-module references are incomplete. | PARTIAL |
 | Password reset | Hashed, expiring, single-use account tokens, generic request responses, rate limits, session revocation, and explicit mail configuration failure handling exist. A prior report records an unresolved integration-test replay 404/400 mismatch that still needs a database-backed reproduction. | SOURCE IMPLEMENTED; INTEGRATION UNVERIFIED |
+| Privileged MFA recovery | MFA enrollment now issues ten random recovery codes whose SHA-256 hashes are stored; login consumes each code once under a database row lock. Users can regenerate codes with their current TOTP, and administrators can reset another user's MFA with scoped authorization, rate limits, session revocation, and audit logging. | SOURCE IMPLEMENTED; DB INTEGRATION UNVERIFIED |
 | Documents/imports/exports | Excel upload preview/matching/merge/forwarding and several PDF/Word/Excel/HTML exports exist. `documents` is currently a metadata register; secure per-student file storage, versioning, previews, OCR review, antivirus quarantine, and several requested reports are missing. | PARTIAL |
 | Financial accountability | Managed payment verification, journal posting/reversal, unique idempotency keys, bank review, and school-level ledgers exist. Some legacy financial ModuleRecords remain alongside dedicated payment/journal models; reconciliation and allocation edge cases need DB integration tests. | PARTIAL |
 | Roles and permissions | Role/module rules and route checks exist. Teachers are now limited to assigned class/subject data for student/profile, attendance, and results. The API does not yet use one complete centralized, granular permission engine across all dedicated models. | PARTIAL |
@@ -54,6 +55,7 @@ This report records the current source state and distinguishes implemented sourc
 5. Expanded student profile API/UI to include real linked attendance, academic, financial, transport, contribution, document, discipline, and record-history sections where source data is safely attributable.
 6. Added admission form selectors and server validation for optional residence, transport, and combinable funding classifications; no existing admissions or billing amounts were rewritten.
 7. Extended the supported class/section catalogue through Senior School and validated that Grades 10–12 use the Senior School section. The approved subject catalogue remains configurable by school.
+8. Added single-use privileged MFA recovery codes, a recovery-code sign-in path, recovery-code regeneration, and an administrator MFA reset flow that revokes the affected user's sessions and records an audit event.
 
 ## Migration requirements
 
@@ -74,7 +76,7 @@ This report records the current source state and distinguishes implemented sourc
 
 ## Current verification limits
 
-- Source tests cover permission logic, school-scope regressions, inventory ledger arithmetic and scope invariants, admission name matching, and security helpers.
+- Source tests cover permission logic, school-scope regressions, inventory ledger arithmetic and scope invariants, one-time MFA recovery-code handling, admission name matching, and security helpers.
 - Prisma schema validation/client generation and frontend production build are available locally.
 - Full database integration, migration execution, multi-device offline conflict tests, browser E2E, and live providers remain unverified.
 - This audit does not certify operational readiness; it is the working completion matrix for the authorized implementation roadmap.

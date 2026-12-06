@@ -37,3 +37,12 @@ export const passwordResetTargetLimit = rateLimit({
   keyGenerator: req => `password-reset:${req.params.id}`,
   handler: (_req, res) => res.status(429).json({ message: genericAccountLinkMessage })
 });
+
+export const mfaResetTargetLimit = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 3,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: req => `mfa-reset:${req.params.id}`,
+  handler: (_req, res) => res.status(429).json({ message: 'Too many MFA recovery requests. Try again later.' })
+});

@@ -144,3 +144,16 @@ test('inventory ledger has school-owned unique item/reference keys and locked st
   assert.match(inventory, /nextStockBalance\(current, quantity, direction\)/);
   assert.match(inventory, /schoolId: school\.id, userId: req\.user\.id, action: `STOCK_/);
 });
+
+test('MFA recovery routes consume hashed codes once and admin reset revokes sessions', async () => {
+  const auth = await source('routes/auth.js');
+  const users = await source('routes/users.js');
+  const limits = await source('middleware/accountRateLimits.js');
+  assert.match(auth, /SELECT "mfaRecoveryCodes" FROM "User" WHERE "id" = \$\{user\.id\} FOR UPDATE/);
+  assert.match(auth, /action: 'MFA_RECOVERY_CODE_USED'/);
+  assert.match(auth, /mfaRecoveryCodes: recovery\.hashes/);
+  assert.match(users, /router\.post\('\/:id\/mfa-reset'/);
+  assert.match(users, /authSession\.updateMany\(\{ where: \{ userId: target\.id, revokedAt: null \}/);
+  assert.match(users, /action: 'ADMIN_MFA_RESET'/);
+  assert.match(limits, /mfaResetTargetLimit = rateLimit/);
+});
