@@ -66,7 +66,12 @@ export async function auditSchoolWhere(user) {
   if (user?.role === 'SYSTEM_OWNER') return {};
   if (user?.role === 'DIRECTOR') {
     const links = await prisma.schoolLink.findMany({ where: { directorId: user.id }, select: { schoolId: true } });
-    return { schoolId: { in: links.map(link => link.schoolId) } };
+    return {
+      OR: [
+        { schoolId: { in: links.map(link => link.schoolId) } },
+        { schoolId: null, userId: user.id }
+      ]
+    };
   }
   const schoolId = await resolveUserSchoolId(user);
   return { OR: [{ schoolId }, { schoolId: null, user: { schoolId } }] };
