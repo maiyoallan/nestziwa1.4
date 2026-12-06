@@ -15,6 +15,7 @@ export function validateStudentData(data = {}) {
   if (!data['Full name']?.trim()) errors.push('Full name is required.');
   if (!STUDENT_CLASSES.includes(data.Class)) errors.push(`Class must be one of: ${STUDENT_CLASSES.join(', ')}.`);
   if (!STUDENT_SECTIONS.includes(data.Section)) errors.push(`Section must be one of: ${STUDENT_SECTIONS.join(', ')}.`);
+  if (/^GRADE (10|11|12)$/.test(data.Class || '') && data.Section !== 'SENIOR SCHOOL') errors.push('Grades 10 to 12 must be enrolled in the Senior School section.');
   if (!STUDENT_STATUSES.includes(data.Status)) errors.push(`Status must be one of: ${STUDENT_STATUSES.join(', ')}.`);
   if (data['Residence type'] && !STUDENT_RESIDENCE_TYPES.includes(data['Residence type'])) errors.push(`Residence type must be one of: ${STUDENT_RESIDENCE_TYPES.join(', ')}.`);
   if (data['Transport status'] && !STUDENT_TRANSPORT_TYPES.includes(data['Transport status'])) errors.push(`Transport status must be one of: ${STUDENT_TRANSPORT_TYPES.join(', ')}.`);

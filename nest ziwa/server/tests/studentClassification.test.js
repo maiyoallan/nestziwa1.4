@@ -31,3 +31,8 @@ test('student classifications reject unknown values and malformed funding lists'
 test('student classifications remain optional for existing admission records', () => {
   assert.deepEqual(validateStudentData(student), []);
 });
+
+test('Senior School Grades 10 to 12 require the Senior School section', () => {
+  assert.deepEqual(validateStudentData({ ...student, Class: 'GRADE 10', Section: 'SENIOR SCHOOL' }), []);
+  assert.ok(validateStudentData({ ...student, Class: 'GRADE 10', Section: 'JUNIOR SCHOOL' }).some(error => error.includes('Senior School')));
+});
