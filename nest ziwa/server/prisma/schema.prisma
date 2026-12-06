@@ -93,6 +93,7 @@ model User {
   createdImportBatches ImportBatch[] @relation("ImportBatchCreator")
   sentImportForwards ImportForward[] @relation("ImportForwardSender")
   receivedImportForwards ImportForward[] @relation("ImportForwardRecipient")
+  createdFeeSchedules FeeSchedule[] @relation("FeeScheduleCreator")
 }
 model Student {
   id            String   @id @default(cuid())
@@ -173,6 +174,41 @@ model FeeStructure {
   academicYear Int
   amount      Decimal @db.Decimal(12,2)
   createdAt   DateTime @default(now())
+}
+model FeeSchedule {
+  id String @id @default(cuid())
+  schoolId String
+  name String
+  className String @default("*")
+  feeType String @default("TUITION")
+  term String
+  academicYear Int
+  amount Decimal @db.Decimal(12,2)
+  dueAt DateTime?
+  status String @default("DRAFT")
+  appliedAt DateTime?
+  createdById String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  createdBy User @relation("FeeScheduleCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  charges FeeScheduleCharge[]
+  @@unique([schoolId, id])
+  @@index([schoolId, status, academicYear, term])
+}
+model FeeScheduleCharge {
+  id String @id @default(cuid())
+  schoolId String
+  feeScheduleId String
+  studentRecordId String
+  moduleRecordId String @unique
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  schedule FeeSchedule @relation(fields: [schoolId, feeScheduleId], references: [schoolId, id], onDelete: Restrict)
+  student ModuleRecord @relation("FeeScheduleStudent", fields: [schoolId, studentRecordId], references: [schoolId, id], onDelete: Restrict)
+  charge ModuleRecord @relation("FeeScheduleChargeRecord", fields: [schoolId, moduleRecordId], references: [schoolId, id], onDelete: Restrict)
+  @@unique([feeScheduleId, studentRecordId])
+  @@index([schoolId, studentRecordId])
 }
 model Invoice {
   id          String @id @default(cuid())
@@ -317,6 +353,8 @@ model ModuleRecord {
   drafts RecordDraft[] @relation("ModuleRecordDraft")
   attendanceEntries SchoolAttendance[] @relation("AttendanceStudent")
   procurementMovements StockMovement[] @relation("ProcurementStockMovements")
+  feeScheduleCharges FeeScheduleCharge[] @relation("FeeScheduleStudent")
+  scheduledFeeRecords FeeScheduleCharge[] @relation("FeeScheduleChargeRecord")
   @@unique([schoolId, id])
   @@index([module, createdAt])
 }
@@ -566,6 +604,8 @@ model School {
   stockItems StockItem[]
   stockMovements StockMovement[]
   stockCounts StockCount[]
+  feeSchedules FeeSchedule[]
+  scheduledFeeCharges FeeScheduleCharge[]
 }
 
 model StockItem {
