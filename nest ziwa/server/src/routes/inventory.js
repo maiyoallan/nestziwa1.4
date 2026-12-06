@@ -1,13 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../db.js';
+import { roleCan } from '../config/permissions.js';
 import { resolveRequestSchool } from '../utils/schoolScope.js';
 import { calculateProcurementReceipt, calculateStockCount, isValidStockQuantity, nextStockBalance, stockMovementError } from '../utils/inventoryLedger.js';
 
 const router = Router();
-const READ_ROLES = ['SYSTEM_OWNER', 'SYSTEM_ADMIN', 'HEADTEACHER', 'BURSAR', 'STOREKEEPER', 'DIRECTOR'];
-const WRITE_ROLES = ['SYSTEM_OWNER', 'SYSTEM_ADMIN', 'HEADTEACHER', 'STOREKEEPER'];
-const COUNT_APPROVER_ROLES = ['SYSTEM_OWNER', 'SYSTEM_ADMIN', 'HEADTEACHER'];
 const itemInput = z.object({
   itemCode: z.string().trim().min(1).max(40),
   name: z.string().trim().min(2).max(120),
@@ -34,14 +32,14 @@ const stockCountInput = z.object({ countedQuantity: z.number().finite().min(0).m
 const jsonItem = item => ({ ...item, reorderLevel: Number(item.reorderLevel), currentQuantity: Number(item.currentQuantity) });
 const jsonMovement = movement => ({ ...movement, quantity: Number(movement.quantity) });
 
-function requireRole(req, res, roles) {
-  if (roles.includes(req.user?.role)) return true;
+function requirePermission(req, res, permission) {
+  if (roleCan(req.user?.role, permission)) return true;
   res.status(403).json({ message: 'You do not have permission to access school inventory.' });
   return false;
 }
 
 router.get('/', async (req, res) => {
-  if (!requireRole(req, res, READ_ROLES)) return;
+  if (!requirePermission(req, res, 'inventory:view')) return;
   const school = await resolveRequestSchool(req);
   const items = await prisma.stockItem.findMany({
     where: { schoolId: school.id, archivedAt: null },
@@ -52,14 +50,14 @@ router.get('/', async (req, res) => {
 });
 
 router.get('/archived', async (req, res) => {
-  if (!requireRole(req, res, READ_ROLES)) return;
+  if (!requirePermission(req, res, 'inventory:view')) return;
   const school = await resolveRequestSchool(req);
   const items = await prisma.stockItem.findMany({ where: { schoolId: school.id, archivedAt: { not: null } }, orderBy: { archivedAt: 'desc' } });
   res.json({ items: items.map(jsonItem) });
 });
 
 router.post('/items', async (req, res) => {
-  if (!requireRole(req, res, WRITE_ROLES)) return;
+  if (!requirePermission(req, res, 'inventory:edit')) return;
   const parsed = itemInput.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Enter a valid item code, name, category, unit, and non-negative stock thresholds.' });
   const school = await resolveRequestSchool(req);
@@ -88,7 +86,7 @@ router.post('/items', async (req, res) => {
 });
 
 router.post('/items/:itemId/movements', async (req, res) => {
-  if (!requireRole(req, res, WRITE_ROLES)) return;
+  if (!requirePermission(req, res, 'inventory:edit')) return;
   const parsed = movementInput.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Enter a receipt or issue, positive quantity, and unique reference. Physical count adjustments require independent approval.' });
   const { movementType, direction, quantity, referenceCode, note } = parsed.data;
@@ -120,7 +118,7 @@ router.post('/items/:itemId/movements', async (req, res) => {
 });
 
 router.get('/counts', async (req, res) => {
-  if (!requireRole(req, res, READ_ROLES)) return;
+  if (!requirePermission(req, res, 'inventory:view')) return;
   const school = await resolveRequestSchool(req);
   const status = ['PENDING', 'APPROVED', 'REJECTED', 'NO_VARIANCE', 'STALE'].includes(String(req.query.status || '').toUpperCase())
     ? String(req.query.status).toUpperCase() : undefined;
@@ -133,7 +131,7 @@ router.get('/counts', async (req, res) => {
 });
 
 router.post('/items/:itemId/counts', async (req, res) => {
-  if (!requireRole(req, res, WRITE_ROLES)) return;
+  if (!requirePermission(req, res, 'inventory:edit')) return;
   const parsed = stockCountInput.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Enter the physical quantity and a reason for the stock count.' });
   const school = await resolveRequestSchool(req);
@@ -160,7 +158,7 @@ router.post('/items/:itemId/counts', async (req, res) => {
 });
 
 router.post('/counts/:countId/approve', async (req, res) => {
-  if (!requireRole(req, res, COUNT_APPROVER_ROLES)) return;
+  if (!requirePermission(req, res, 'inventory-count:approve')) return;
   const school = await resolveRequestSchool(req);
   try {
     const result = await prisma.$transaction(async tx => {
@@ -203,7 +201,7 @@ router.post('/counts/:countId/approve', async (req, res) => {
 });
 
 router.post('/counts/:countId/reject', async (req, res) => {
-  if (!requireRole(req, res, COUNT_APPROVER_ROLES)) return;
+  if (!requirePermission(req, res, 'inventory-count:approve')) return;
   const reason = z.string().trim().min(3).max(240).safeParse(req.body?.reason);
   if (!reason.success) return res.status(400).json({ message: 'Provide a reason for rejecting this stock count.' });
   const school = await resolveRequestSchool(req);
@@ -221,7 +219,7 @@ router.post('/counts/:countId/reject', async (req, res) => {
 });
 
 router.post('/procurement/:recordId/receive', async (req, res) => {
-  if (!requireRole(req, res, WRITE_ROLES)) return;
+  if (!requirePermission(req, res, 'inventory:edit')) return;
   const parsed = procurementReceiptInput.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Choose a stock item and enter a valid received quantity and unique delivery reference.' });
   const school = await resolveRequestSchool(req);
@@ -270,7 +268,7 @@ router.post('/procurement/:recordId/receive', async (req, res) => {
 });
 
 router.post('/items/:itemId/archive', async (req, res) => {
-  if (!requireRole(req, res, WRITE_ROLES)) return;
+  if (!requirePermission(req, res, 'inventory:edit')) return;
   const reason = z.string().trim().min(3).max(240).safeParse(req.body?.reason);
   if (!reason.success) return res.status(400).json({ message: 'Provide a short reason for archiving this inventory item.' });
   const school = await resolveRequestSchool(req);
@@ -286,7 +284,7 @@ router.post('/items/:itemId/archive', async (req, res) => {
 });
 
 router.post('/items/:itemId/restore', async (req, res) => {
-  if (!requireRole(req, res, WRITE_ROLES)) return;
+  if (!requirePermission(req, res, 'inventory:edit')) return;
   const reason = z.string().trim().min(3).max(240).safeParse(req.body?.reason);
   if (!reason.success) return res.status(400).json({ message: 'Provide a short reason for restoring this inventory item.' });
   const school = await resolveRequestSchool(req);

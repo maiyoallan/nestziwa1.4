@@ -207,7 +207,7 @@ test('physical stock variances require independent approval and create one linke
   assert.match(schema, /sourceStockCountId String\? @unique/);
   assert.match(migration, /StockMovement_sourceStockCountId_fkey/);
   assert.match(inventory, /router\.post\('\/items\/:itemId\/counts'/);
-  assert.match(inventory, /COUNT_APPROVER_ROLES = \['SYSTEM_OWNER', 'SYSTEM_ADMIN', 'HEADTEACHER'\]/);
+  assert.match(inventory, /requirePermission\(req, res, 'inventory-count:approve'\)/);
   assert.match(inventory, /A different authorized person must approve this physical count/);
   assert.match(inventory, /sourceStockCountId: count\.id/);
   assert.match(inventory, /status: 'STALE'/);
