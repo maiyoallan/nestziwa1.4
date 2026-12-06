@@ -1,0 +1,63 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ClipboardList, Package, Plus, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react';
+
+const blankItem = { itemCode: '', name: '', category: '', unit: 'pieces', reorderLevel: '', openingQuantity: '0' };
+const blankMovement = { movementType: 'RECEIPT', direction: 'IN', quantity: '', referenceCode: '', note: '' };
+
+export default function InventoryWorkbench({ request, user }) {
+  const [items, setItems] = useState([]);
+  const [legacyRecords, setLegacyRecords] = useState([]);
+  const [school, setSchool] = useState(null);
+  const [selected, setSelected] = useState('');
+  const [itemForm, setItemForm] = useState(blankItem);
+  const [movementForm, setMovementForm] = useState(blankMovement);
+  const [showItemForm, setShowItemForm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const requestRef = useRef(request);
+  requestRef.current = request;
+  const userRef = useRef(user);
+  userRef.current = user;
+  const canWrite = ['SYSTEM_OWNER', 'SYSTEM_ADMIN', 'HEADTEACHER', 'STOREKEEPER'].includes(user?.role);
+  const load = useCallback(async () => {
+    setError('');
+    try {
+      const result = await requestRef.current('/inventory');
+      const legacy = ['SYSTEM_OWNER', 'SYSTEM_ADMIN', 'HEADTEACHER', 'STOREKEEPER'].includes(userRef.current?.role)
+        ? await requestRef.current('/records/inventory') : { records: [] };
+      setItems(result.items || []);
+      setLegacyRecords(legacy.records || []);
+      setSchool(result.school || null);
+      setSelected(current => result.items?.some(item => item.id === current) ? current : result.items?.[0]?.id || '');
+    } catch (err) { setError(err.message || 'Inventory could not be loaded.'); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const currentItem = items.find(item => item.id === selected);
+  async function saveItem(event) {
+    event.preventDefault(); setBusy(true); setError(''); setMessage('');
+    try {
+      const result = await request('/inventory/items', { method: 'POST', body: JSON.stringify({ ...itemForm, reorderLevel: Number(itemForm.reorderLevel || 0), openingQuantity: Number(itemForm.openingQuantity || 0) }) });
+      setItemForm(blankItem); setShowItemForm(false); setSelected(result.item?.id || ''); setMessage('Inventory item created.'); await load();
+    } catch (err) { setError(err.message || 'The inventory item could not be saved.'); }
+    finally { setBusy(false); }
+  }
+  async function saveMovement(event) {
+    event.preventDefault(); if (!currentItem) return;
+    setBusy(true); setError(''); setMessage('');
+    try {
+      await request(`/inventory/items/${encodeURIComponent(currentItem.id)}/movements`, { method: 'POST', body: JSON.stringify({ ...movementForm, quantity: Number(movementForm.quantity) }) });
+      setMovementForm(blankMovement); setMessage('Stock movement recorded.'); await load();
+    } catch (err) { setError(err.message || 'The stock movement could not be recorded.'); }
+    finally { setBusy(false); }
+  }
+  function updateMovementType(type) { setMovementForm(current => ({ ...current, movementType: type, direction: type === 'ISSUE' ? 'OUT' : 'IN' })); }
+  return <section className="inventory-studio">
+    <div className="page-head inventory-heading"><div><div className="eyebrow">SCHOOL OPERATIONS · {school?.name || 'SCHOOL INVENTORY'}</div><h1>Stores & Inventory</h1><p>Record receipts, issues and adjustments with a permanent movement history.</p></div><div className="page-actions"><button className="secondary-btn" onClick={load} disabled={busy}><RefreshCw size={16}/> Refresh</button>{canWrite&&<button className="primary-btn" onClick={()=>setShowItemForm(value=>!value)}><Plus size={16}/> New item</button>}</div></div>
+    {error&&<div className="alert" role="alert">{error}</div>}{message&&<div className="inventory-success" role="status">{message}</div>}
+    {showItemForm&&canWrite&&<form className="inventory-form" onSubmit={saveItem}><div className="inventory-form-title"><b><Package size={17}/> Add inventory item</b><small>The opening quantity is recorded as an immutable opening movement.</small></div><div className="inventory-fields">{[['itemCode','Item code'],['name','Item name'],['category','Category'],['unit','Unit'],['reorderLevel','Reorder level'],['openingQuantity','Opening quantity']].map(([key,label])=><label key={key}>{label}<input required={!['reorderLevel','openingQuantity'].includes(key)} min={['reorderLevel','openingQuantity'].includes(key)?'0':undefined} step={['reorderLevel','openingQuantity'].includes(key)?'0.001':undefined} type={['reorderLevel','openingQuantity'].includes(key)?'number':'text'} value={itemForm[key]} onChange={event=>setItemForm(current=>({...current,[key]:event.target.value}))}/></label>)}</div><div className="form-actions"><button type="button" className="secondary-btn" onClick={()=>setShowItemForm(false)}>Cancel</button><button className="primary-btn" disabled={busy}>{busy?'Saving...':'Create item'}</button></div></form>}
+    <div className="inventory-grid"><section className="inventory-card"><header><div><h2>Stock items</h2><small>{items.length} active item{items.length===1?'':'s'}</small></div></header>{items.length===0?<div className="empty"><Package size={30}/><b>No inventory items yet</b><span>Create an item to start recording stock movements.</span></div>:<div className="inventory-item-list">{items.map(item=><button type="button" className={`inventory-item ${selected===item.id?'selected':''}`} key={item.id} onClick={()=>setSelected(item.id)}><span className="inventory-item-icon"><Package size={18}/></span><span className="inventory-item-info"><b>{item.name}</b><small>{item.itemCode} · {item.category}</small></span><span className={`inventory-quantity ${item.currentQuantity<=item.reorderLevel?'low':''}`}><b>{item.currentQuantity}</b><small>{item.unit}</small></span></button>)}</div>}</section>
+    <section className="inventory-card inventory-detail">{currentItem?<><header><div><h2>{currentItem.name}</h2><small>{currentItem.itemCode} · {currentItem.category} · reorder at {currentItem.reorderLevel} {currentItem.unit}</small></div><span className="inventory-balance">{currentItem.currentQuantity} <small>{currentItem.unit}</small></span></header>{canWrite&&<form className="inventory-movement-form" onSubmit={saveMovement}><h3><ClipboardList size={16}/> Record stock movement</h3><div className="inventory-movement-fields"><label>Movement<select value={movementForm.movementType} onChange={event=>updateMovementType(event.target.value)}><option value="RECEIPT">Receipt</option><option value="ISSUE">Issue</option><option value="ADJUSTMENT">Adjustment</option></select></label><label>Direction<select disabled={movementForm.movementType!=='ADJUSTMENT'} value={movementForm.direction} onChange={event=>setMovementForm(current=>({...current,direction:event.target.value}))}><option value="IN">Increase stock</option><option value="OUT">Decrease stock</option></select></label><label>Quantity<input required type="number" min="0.001" step="0.001" value={movementForm.quantity} onChange={event=>setMovementForm(current=>({...current,quantity:event.target.value}))}/></label><label>Reference<input required maxLength="80" value={movementForm.referenceCode} onChange={event=>setMovementForm(current=>({...current,referenceCode:event.target.value}))} placeholder="Delivery note / issue ref"/></label><label className="inventory-note">Note<input maxLength="500" value={movementForm.note} onChange={event=>setMovementForm(current=>({...current,note:event.target.value}))} placeholder="Optional explanation"/></label></div><button className="primary-btn" disabled={busy}>{busy?'Saving...':'Record movement'}</button></form>}<div className="inventory-history"><h3>Recent movement history</h3>{currentItem.movements?.length?<div className="inventory-history-list">{currentItem.movements.map(row=><article key={row.id}><span className={`movement-icon ${row.direction==='IN'?'in':'out'}`}>{row.direction==='IN'?<TrendingUp size={15}/>:<TrendingDown size={15}/>}</span><span className="movement-copy"><b>{row.movementType} · {row.referenceCode}</b><small>{new Date(row.createdAt).toLocaleString()} · {row.recordedBy?.name||'School staff'}</small>{row.note&&<small>{row.note}</small>}</span><strong className={row.direction==='IN'?'positive':'negative'}>{row.direction==='IN'?'+':'−'}{row.quantity} {currentItem.unit}</strong></article>)}</div>:<div className="empty">No stock movements have been recorded.</div>}</div></>:<div className="empty"><ClipboardList size={30}/><b>Select a stock item</b><span>Its current balance and movement ledger will appear here.</span></div>}</section></div>
+    {legacyRecords.length>0&&<details className="inventory-legacy"><summary>Legacy inventory register ({legacyRecords.length})</summary><p>Earlier generic records remain unchanged. New stock activity is tracked in the permanent movement ledger above.</p><div className="inventory-legacy-table"><div className="inventory-legacy-row inventory-legacy-head"><b>Record</b><b>Code / category</b><b>Recorded quantity</b></div>{legacyRecords.map(row=><div className="inventory-legacy-row" key={row.id}><b>{row.data?.['Item name']||row.title}</b><span>{row.data?.['Item code']||'—'} · {row.data?.Category||'Uncategorised'}</span><span>{row.data?.Quantity||'—'} {row.data?.Unit||''}</span></div>)}</div></details>}
+  </section>;
+}

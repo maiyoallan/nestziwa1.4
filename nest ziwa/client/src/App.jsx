@@ -19,6 +19,7 @@ import ParentPortal from './ParentPortal.jsx';
 import SalaryRunStudio from './SalaryRunStudio.jsx';
 import TransportWorkbench from './TransportWorkbench.jsx';
 import ExcelImportWorkbench from './ExcelImportWorkbench.jsx';
+import InventoryWorkbench from './InventoryWorkbench.jsx';
 import {downloadDocx,downloadHtml,downloadXlsx,printHtml} from './exportUtils.js';
 import { enqueueOfflineMutation, pendingOfflineMutations, syncOfflineMutations } from './offlineQueue.js';
 import { PwaInstallButton } from './PwaInstall.jsx';
@@ -46,7 +47,7 @@ const SCREEN_ROLES = {
  fees: ['SYSTEM_ADMIN','HEADTEACHER','BURSAR'], payments: ['SYSTEM_ADMIN','HEADTEACHER','BURSAR','DIRECTOR'], imports: ['SYSTEM_ADMIN','HEADTEACHER','BURSAR'],
  expenses: ['SYSTEM_ADMIN','HEADTEACHER','BURSAR'], hr: ['SYSTEM_ADMIN','HEADTEACHER'],
  examinations: ['SYSTEM_ADMIN','HEADTEACHER','EXAM_OFFICER','TEACHER','STUDENT'],
- inventory: ['SYSTEM_ADMIN','HEADTEACHER','STOREKEEPER'], procurement: ['SYSTEM_ADMIN','HEADTEACHER','STOREKEEPER','BURSAR'],
+ inventory: ['SYSTEM_ADMIN','HEADTEACHER','BURSAR','STOREKEEPER'], procurement: ['SYSTEM_ADMIN','HEADTEACHER','STOREKEEPER','BURSAR'],
  transport: ['SYSTEM_ADMIN','HEADTEACHER','TRANSPORT_MANAGER','DRIVER','BURSAR','DIRECTOR'],
  timetable: ['SYSTEM_ADMIN','HEADTEACHER','TEACHER'], communications: ['SYSTEM_ADMIN','HEADTEACHER','TEACHER','EXAM_OFFICER'],
  newsletter: ['SYSTEM_ADMIN','HEADTEACHER','TEACHER','EXAM_OFFICER'],
@@ -328,7 +329,7 @@ function App(){
   if(!token||!user)return <Login onLogin={login} logoSrc={logoSrc}/>;
   if(user.mustChangePassword)return <ChangePassword user={user} onComplete={async(currentPassword,newPassword)=>{const data=await request('/auth/change-password',{method:'POST',body:JSON.stringify({currentPassword,newPassword})});localStorage.setItem('nz_user',JSON.stringify(data.user));setUser(data.user);}}/>;
  const current=NAV.find(x=>x[0]===active);
-  const customScreen=active==='newsletter'?<NewsletterDesigner request={request} logoSrc={logoSrc}/>:active==='reportcards'?<ReportCardStudio request={request} records={records} logoSrc={logoSrc} initialStudentId={reportCardStudentId}/>:active==='accounting'?<FinanceWorkbench request={request} user={user} logoSrc={logoSrc} onOpenPayments={()=>setActive('payments')}/>:active==='imports'?<ExcelImportWorkbench request={request} user={user}/>:active==='payments'?<><PaymentVerificationStudio request={request} user={user} logoSrc={logoSrc}/><PaymentPromptConsole request={request} user={user}/></>:active==='payroll'?<SalaryRunStudio request={request} user={user}/>:active==='mychildren'?<ParentPortal request={request} user={user} token={token} logoSrc={logoSrc}/>:active==='notifications'?<AlertCenter request={request} user={user}/>:active==='assistant'?<AssistantPanel request={request}/>:active==='schools'||active==='audit'?<DirectorWorkspace request={request} mode={active}/>:active==='idcards'?<StudentIDStudio request={request} token={token} logoSrc={logoSrc} initialStudentId={idCardStudentId}/>:null;
+  const customScreen=active==='inventory'?<InventoryWorkbench request={request} user={user}/>:active==='newsletter'?<NewsletterDesigner request={request} logoSrc={logoSrc}/>:active==='reportcards'?<ReportCardStudio request={request} records={records} logoSrc={logoSrc} initialStudentId={reportCardStudentId}/>:active==='accounting'?<FinanceWorkbench request={request} user={user} logoSrc={logoSrc} onOpenPayments={()=>setActive('payments')}/>:active==='imports'?<ExcelImportWorkbench request={request} user={user}/>:active==='payments'?<><PaymentVerificationStudio request={request} user={user} logoSrc={logoSrc}/><PaymentPromptConsole request={request} user={user}/></>:active==='payroll'?<SalaryRunStudio request={request} user={user}/>:active==='mychildren'?<ParentPortal request={request} user={user} token={token} logoSrc={logoSrc}/>:active==='notifications'?<AlertCenter request={request} user={user}/>:active==='assistant'?<AssistantPanel request={request}/>:active==='schools'||active==='audit'?<DirectorWorkspace request={request} mode={active}/>:active==='idcards'?<StudentIDStudio request={request} token={token} logoSrc={logoSrc} initialStudentId={idCardStudentId}/>:null;
  return <div className="shell theme-school">
   <aside className={`sidebar ${mobileOpen?'open':''}`}>
     <div className="brand"><img className="brand-mark-image" src={logoSrc} alt="Nest Ziwa Schools crest"/><div><b>NEST ZIWA</b><small>SCHOOL MANAGEMENT</small></div><button className="mobile-close" onClick={()=>setMobileOpen(false)}><X/></button></div>

@@ -78,6 +78,8 @@ model User {
   resolvedPaymentConcerns PaymentConcern[] @relation("ConcernResolver")
   createdInKindPledges InKindPledge[] @relation("PledgeCreator")
   recordedInKindMovements InKindMovement[] @relation("MovementRecorder")
+  createdStockItems StockItem[] @relation("StockItemCreator")
+  recordedStockMovements StockMovement[] @relation("StockMovementRecorder")
   paymentPrompts PaymentPrompt[] @relation("PaymentPromptCreator")
   salaryRuns SalaryRun[] @relation("SalaryRunCreator")
   confirmedSalaryRuns SalaryRun[] @relation("SalaryRunConfirmer")
@@ -520,6 +522,46 @@ model School {
   auditLogs AuditLog[] @relation("AuditSchool")
   notifications Notification[] @relation("NotificationSchool")
   attendanceEntries SchoolAttendance[]
+  stockItems StockItem[]
+  stockMovements StockMovement[]
+}
+
+model StockItem {
+  id String @id @default(cuid())
+  schoolId String
+  itemCode String
+  name String
+  category String
+  unit String @default("pieces")
+  reorderLevel Decimal @default(0) @db.Decimal(14,3)
+  currentQuantity Decimal @default(0) @db.Decimal(14,3)
+  archivedAt DateTime?
+  createdById String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  createdBy User @relation("StockItemCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  movements StockMovement[]
+  @@unique([schoolId, itemCode])
+  @@index([schoolId, archivedAt, name])
+}
+
+model StockMovement {
+  id String @id @default(cuid())
+  schoolId String
+  itemId String
+  movementType String
+  direction String
+  quantity Decimal @db.Decimal(14,3)
+  referenceCode String
+  note String?
+  recordedById String
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  item StockItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  recordedBy User @relation("StockMovementRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+  @@unique([schoolId, referenceCode])
+  @@index([schoolId, itemId, createdAt])
 }
 
 model SchoolAttendance {

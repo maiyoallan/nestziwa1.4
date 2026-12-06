@@ -131,3 +131,16 @@ test('attendance writes use a school-owned student ledger with duplicate and arc
   assert.match(records, /RESTORE_ATTENDANCE/);
   assert.match(hub, /schoolAttendance\.findMany\(\{ where: \{ schoolId, studentRecordId: record\.id/);
 });
+
+test('inventory ledger has school-owned unique item/reference keys and locked stock writes', async () => {
+  const schema = await readFile(path.resolve(here, '..', 'prisma', 'schema.prisma'), 'utf8');
+  const migration = await readFile(path.resolve(here, '..', 'prisma', 'migrations', '20261206140000_school_stock_ledger', 'migration.sql'), 'utf8');
+  const inventory = await source('routes/inventory.js');
+  assert.match(schema, /model StockItem \{[\s\S]*?@@unique\(\[schoolId, itemCode\]\)/);
+  assert.match(schema, /model StockMovement \{[\s\S]*?@@unique\(\[schoolId, referenceCode\]\)/);
+  assert.match(migration, /StockMovement_schoolId_referenceCode_key/);
+  assert.match(inventory, /resolveRequestSchool\(req\)/);
+  assert.match(inventory, /"schoolId" = \$\{school\.id\} AND "archivedAt" IS NULL FOR UPDATE/);
+  assert.match(inventory, /nextStockBalance\(current, quantity, direction\)/);
+  assert.match(inventory, /schoolId: school\.id, userId: req\.user\.id, action: `STOCK_/);
+});
