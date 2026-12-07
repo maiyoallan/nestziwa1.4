@@ -66,6 +66,8 @@ model User {
   updatedAt    DateTime @updatedAt
   createdRecords ModuleRecord[] @relation("RecordCreator")
   auditLogs    AuditLog[]
+  uploadedStudentDocuments StudentDocumentFile[] @relation("StudentDocumentUploader")
+  reviewedStudentDocuments StudentDocumentFile[] @relation("StudentDocumentReviewer")
   studentAccount StudentAccount?
   uploadedAssets SchoolAsset[]
   mustChangePassword Boolean @default(false)
@@ -74,17 +76,30 @@ model User {
   schoolLinks SchoolLink[]
   recordedPayments PaymentTransaction[] @relation("PaymentRecorder")
   verifiedPayments PaymentTransaction[] @relation("PaymentVerifier")
+  createdSharedPayments SharedPayment[] @relation("SharedPaymentCreator")
+  verifiedSharedPayments SharedPayment[] @relation("SharedPaymentVerifier")
   raisedPaymentConcerns PaymentConcern[] @relation("ConcernCreator")
   resolvedPaymentConcerns PaymentConcern[] @relation("ConcernResolver")
   createdInKindPledges InKindPledge[] @relation("PledgeCreator")
+  createdInKindRequirements InKindRequirement[] @relation("InKindRequirementCreator")
   recordedInKindMovements InKindMovement[] @relation("MovementRecorder")
+  createdStockItems StockItem[] @relation("StockItemCreator")
+  recordedStockMovements StockMovement[] @relation("StockMovementRecorder")
+  createdStockCounts StockCount[] @relation("StockCountRecorder")
+  approvedStockCounts StockCount[] @relation("StockCountApprover")
   paymentPrompts PaymentPrompt[] @relation("PaymentPromptCreator")
   salaryRuns SalaryRun[] @relation("SalaryRunCreator")
   confirmedSalaryRuns SalaryRun[] @relation("SalaryRunConfirmer")
   transportAssignments TransportAssignment[] @relation("TransportAssignmentCreator")
+  recordedAttendance SchoolAttendance[] @relation("AttendanceRecorder")
   createdImportBatches ImportBatch[] @relation("ImportBatchCreator")
   sentImportForwards ImportForward[] @relation("ImportForwardSender")
   receivedImportForwards ImportForward[] @relation("ImportForwardRecipient")
+  createdFeeSchedules FeeSchedule[] @relation("FeeScheduleCreator")
+  changedTransportAssignments TransportAssignmentHistory[]
+  changedTransportRoutes TransportRouteHistory[]
+  changedTransportVehicles TransportVehicleHistory[]
+  createdTransportBills TransportBilling[]
 }
 model Student {
   id            String   @id @default(cuid())
@@ -165,6 +180,41 @@ model FeeStructure {
   academicYear Int
   amount      Decimal @db.Decimal(12,2)
   createdAt   DateTime @default(now())
+}
+model FeeSchedule {
+  id String @id @default(cuid())
+  schoolId String
+  name String
+  className String @default("*")
+  feeType String @default("TUITION")
+  term String
+  academicYear Int
+  amount Decimal @db.Decimal(12,2)
+  dueAt DateTime?
+  status String @default("DRAFT")
+  appliedAt DateTime?
+  createdById String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  createdBy User @relation("FeeScheduleCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  charges FeeScheduleCharge[]
+  @@unique([schoolId, id])
+  @@index([schoolId, status, academicYear, term])
+}
+model FeeScheduleCharge {
+  id String @id @default(cuid())
+  schoolId String
+  feeScheduleId String
+  studentRecordId String
+  moduleRecordId String @unique
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  schedule FeeSchedule @relation(fields: [schoolId, feeScheduleId], references: [schoolId, id], onDelete: Restrict)
+  student ModuleRecord @relation("FeeScheduleStudent", fields: [schoolId, studentRecordId], references: [schoolId, id], onDelete: Restrict)
+  charge ModuleRecord @relation("FeeScheduleChargeRecord", fields: [schoolId, moduleRecordId], references: [schoolId, id], onDelete: Restrict)
+  @@unique([feeScheduleId, studentRecordId])
+  @@index([schoolId, studentRecordId])
 }
 model Invoice {
   id          String @id @default(cuid())
@@ -258,15 +308,22 @@ model Vehicle {
   route       TransportRoute? @relation(fields: [routeId], references: [id], onDelete: SetNull)
   school      School? @relation(fields: [schoolId], references: [id], onDelete: SetNull)
   assignments TransportAssignment[]
+  history TransportVehicleHistory[]
+  @@unique([schoolId, id])
 }
 model TransportRoute {
   id          String @id @default(cuid())
+  schoolId    String?
   name        String
   description String?
   fee         Decimal? @db.Decimal(12,2)
   isActive    Boolean @default(true)
+  school      School? @relation(fields: [schoolId], references: [id], onDelete: SetNull)
   vehicles    Vehicle[]
   assignments TransportAssignment[]
+  history TransportRouteHistory[]
+  @@unique([schoolId, id])
+  @@index([schoolId, isActive, name])
 }
 model Announcement {
   id          String @id @default(cuid())
@@ -292,7 +349,10 @@ model ModuleRecord {
   deleteReason String?
   studentAccount StudentAccount?
   photo StudentPhoto?
+  documents StudentDocumentFile[] @relation("StudentDocumentRecord")
   feePayments PaymentTransaction[] @relation("PaymentStudent")
+  paymentApplications PaymentApplication[]
+  sharedPaymentStudents SharedPaymentSplit[] @relation("SharedPaymentStudent")
   verifiedPaymentRecord PaymentTransaction? @relation("PaymentRecord")
   inKindPledges InKindPledge[]
   inKindMovements InKindMovement[]
@@ -303,6 +363,13 @@ model ModuleRecord {
   importsAsMerged ImportRow[] @relation("ImportMergedRecord")
   histories RecordHistory[] @relation("ModuleRecordHistory")
   drafts RecordDraft[] @relation("ModuleRecordDraft")
+  attendanceEntries SchoolAttendance[] @relation("AttendanceStudent")
+  procurementMovements StockMovement[] @relation("ProcurementStockMovements")
+  feeScheduleCharges FeeScheduleCharge[] @relation("FeeScheduleStudent")
+  scheduledFeeRecords FeeScheduleCharge[] @relation("FeeScheduleChargeRecord")
+  transportBillsAsStudent TransportBilling[] @relation("TransportBillStudent")
+  transportBillRecords TransportBilling[] @relation("TransportBillRecord")
+  @@unique([schoolId, id])
   @@index([module, createdAt])
 }
 model ImportBatch {
@@ -379,6 +446,33 @@ model StudentPhoto {
   updatedAt DateTime @updatedAt
   record ModuleRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
 }
+model StudentDocumentFile {
+  id String @id @default(cuid())
+  schoolId String
+  relatedRecordId String
+  documentGroupId String
+  version Int
+  category String
+  fileName String
+  mimeType String
+  sizeBytes Int
+  sha256 String
+  data Bytes
+  status String @default("PENDING_REVIEW")
+  reviewNote String?
+  uploadedById String
+  reviewedById String?
+  createdAt DateTime @default(now())
+  reviewedAt DateTime?
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  relatedRecord ModuleRecord @relation("StudentDocumentRecord", fields: [schoolId, relatedRecordId], references: [schoolId, id], onDelete: Restrict)
+  uploadedBy User @relation("StudentDocumentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  reviewedBy User? @relation("StudentDocumentReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+  @@unique([schoolId, documentGroupId, version])
+  @@index([schoolId, relatedRecordId, category, createdAt])
+  @@index([schoolId, documentGroupId, version])
+  @@index([schoolId, status, createdAt])
+}
 model SchoolAsset {
   id String @id @default(cuid())
   key String @unique
@@ -391,14 +485,17 @@ model SchoolAsset {
 }
 model AuditLog {
   id        String   @id @default(cuid())
+  schoolId  String?
+  school    School?  @relation("AuditSchool", fields: [schoolId], references: [id], onDelete: Restrict)
   userId    String?
-  user      User? @relation(fields: [userId], references: [id])
+  user      User? @relation(fields: [userId], references: [id], onDelete: Restrict)
   action    String
   entity    String
   entityId  String?
   details   Json?
   ipAddress String?
   createdAt DateTime @default(now())
+  @@index([schoolId, createdAt])
 }
 
 model AuthSession {
@@ -459,9 +556,9 @@ model RolePermissionGrant {
 model RecordHistory {
   id        String   @id @default(cuid())
   recordId  String
-  record    ModuleRecord @relation("ModuleRecordHistory", fields: [recordId], references: [id], onDelete: Cascade)
+  record    ModuleRecord @relation("ModuleRecordHistory", fields: [recordId], references: [id], onDelete: Restrict)
   userId    String?
-  user      User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  user      User? @relation(fields: [userId], references: [id], onDelete: Restrict)
   action    String
   before    Json?
   after     Json?
@@ -502,16 +599,127 @@ model School {
   budgets Budget[]
   directorLinks SchoolLink[]
   payments PaymentTransaction[]
+  paymentApplications PaymentApplication[]
   paymentConcerns PaymentConcern[]
   inKindPledges InKindPledge[]
+  inKindRequirements InKindRequirement[]
   inKindMovements InKindMovement[]
   paymentPrompts PaymentPrompt[]
   salaryRuns SalaryRun[]
   transportAssignments TransportAssignment[]
+  transportRoutes TransportRoute[]
+  studentDocuments StudentDocumentFile[]
   vehicles Vehicle[]
   users User[] @relation("UserSchool")
   moduleRecords ModuleRecord[] @relation("ModuleSchool")
   importBatches ImportBatch[] @relation("ImportSchool")
+  auditLogs AuditLog[] @relation("AuditSchool")
+  notifications Notification[] @relation("NotificationSchool")
+  attendanceEntries SchoolAttendance[]
+  stockItems StockItem[]
+  stockMovements StockMovement[]
+  stockCounts StockCount[]
+  feeSchedules FeeSchedule[]
+  scheduledFeeCharges FeeScheduleCharge[]
+  transportAssignmentHistory TransportAssignmentHistory[]
+  transportRouteHistory TransportRouteHistory[]
+  transportVehicleHistory TransportVehicleHistory[]
+  transportBills TransportBilling[]
+  sharedPayments SharedPayment[]
+  sharedPaymentSplits SharedPaymentSplit[]
+}
+
+model StockItem {
+  id String @id @default(cuid())
+  schoolId String
+  itemCode String
+  name String
+  category String
+  unit String @default("pieces")
+  reorderLevel Decimal @default(0) @db.Decimal(14,3)
+  currentQuantity Decimal @default(0) @db.Decimal(14,3)
+  archivedAt DateTime?
+  createdById String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  createdBy User @relation("StockItemCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  movements StockMovement[]
+  counts StockCount[]
+  @@unique([schoolId, itemCode])
+  @@index([schoolId, archivedAt, name])
+}
+
+model StockMovement {
+  id String @id @default(cuid())
+  schoolId String
+  itemId String
+  sourceRecordId String?
+  sourceInKindMovementId String? @unique
+  sourceStockCountId String? @unique
+  movementType String
+  direction String
+  quantity Decimal @db.Decimal(14,3)
+  referenceCode String
+  note String?
+  recordedById String
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  item StockItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  sourceRecord ModuleRecord? @relation("ProcurementStockMovements", fields: [sourceRecordId], references: [id], onDelete: Restrict)
+  sourceInKindMovement InKindMovement? @relation("InKindStockMovement", fields: [sourceInKindMovementId], references: [id], onDelete: Restrict)
+  sourceStockCount StockCount? @relation(fields: [sourceStockCountId], references: [id], onDelete: Restrict)
+  recordedBy User @relation("StockMovementRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+  @@unique([schoolId, referenceCode])
+  @@index([schoolId, itemId, createdAt])
+  @@index([schoolId, sourceRecordId])
+}
+
+model StockCount {
+  id String @id @default(cuid())
+  schoolId String
+  itemId String
+  expectedQuantity Decimal @db.Decimal(14,3)
+  countedQuantity Decimal @db.Decimal(14,3)
+  variance Decimal @db.Decimal(14,3)
+  reason String
+  reviewNote String?
+  status String @default("PENDING")
+  recordedById String
+  approvedById String?
+  approvedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  item StockItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  recordedBy User @relation("StockCountRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+  approvedBy User? @relation("StockCountApprover", fields: [approvedById], references: [id], onDelete: Restrict)
+  movement StockMovement?
+  @@index([schoolId, status, createdAt])
+  @@index([schoolId, itemId, createdAt])
+}
+
+model SchoolAttendance {
+  id String @id @default(cuid())
+  schoolId String
+  studentRecordId String
+  date DateTime @db.Date
+  className String
+  section String?
+  status String
+  remarks String?
+  recordedById String
+  archivedAt DateTime?
+  archivedById String?
+  archiveReason String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  student ModuleRecord @relation("AttendanceStudent", fields: [studentRecordId], references: [id], onDelete: Restrict)
+  recordedBy User @relation("AttendanceRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
+  @@unique([studentRecordId, date])
+  @@index([schoolId, className, date])
+  @@index([studentRecordId, date])
 }
 model SchoolLink {
   id String @id @default(cuid())
@@ -571,7 +779,10 @@ model JournalEntry {
   bankTransaction BankTransaction?
   paymentTransaction PaymentTransaction?
   salaryRun SalaryRun?
+  transportBilling TransportBilling?
+  sharedPayment SharedPayment?
   @@unique([schoolId, entryNumber])
+  @@unique([schoolId, id])
   @@unique([sourceType, sourceId])
   @@index([schoolId, transactionDate])
 }
@@ -623,6 +834,8 @@ model BankTransaction {
 }
 model Notification {
   id String @id @default(cuid())
+  schoolId String?
+  school School? @relation("NotificationSchool", fields: [schoolId], references: [id], onDelete: SetNull)
   targetRole String @default("ALL")
   severity String @default("INFO")
   title String
@@ -632,6 +845,7 @@ model Notification {
   resolvedAt DateTime?
   createdAt DateTime @default(now())
   @@index([targetRole, resolvedAt, createdAt])
+  @@index([schoolId, targetRole, resolvedAt, createdAt])
 }
 
 model PaymentTransaction {
@@ -675,9 +889,12 @@ model PaymentTransaction {
   journalEntry JournalEntry? @relation(fields: [journalEntryId], references: [id], onDelete: Restrict)
   paymentRecord ModuleRecord? @relation("PaymentRecord", fields: [paymentRecordId], references: [id], onDelete: Restrict)
   concerns PaymentConcern[]
+  applications PaymentApplication[]
+  sharedSplit SharedPaymentSplit?
   inKindMovement InKindMovement?
   paymentPrompt PaymentPrompt? @relation("PromptSettlement")
   @@unique([schoolId, channel, transactionCode])
+  @@unique([schoolId, id])
   @@index([schoolId, status, createdAt])
   @@index([admissionNumber, createdAt])
 }
@@ -703,11 +920,78 @@ model PaymentConcern {
   @@index([transactionCode, channel])
 }
 
+model PaymentApplication {
+  id String @id @default(cuid())
+  schoolId String
+  paymentId String
+  feeRecordId String
+  amount Decimal @db.Decimal(14,2)
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  payment PaymentTransaction @relation(fields: [schoolId, paymentId], references: [schoolId, id], onDelete: Restrict)
+  feeRecord ModuleRecord @relation(fields: [schoolId, feeRecordId], references: [schoolId, id], onDelete: Restrict)
+  @@unique([schoolId, paymentId, feeRecordId])
+  @@index([schoolId, feeRecordId, createdAt])
+}
+
+model SharedPayment {
+  id String @id @default(cuid())
+  schoolId String
+  createdById String
+  verifiedById String?
+  channel PaymentChannel
+  transactionCode String
+  idempotencyKey String @unique
+  requestFingerprint String
+  amount Decimal @db.Decimal(14,2)
+  cashbook String @default("BANK")
+  explanation String?
+  status String @default("PENDING_VERIFICATION")
+  statementReference String?
+  statementAmount Decimal? @db.Decimal(14,2)
+  verificationNote String?
+  verifiedAt DateTime?
+  journalEntryId String? @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  createdBy User @relation("SharedPaymentCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  verifiedBy User? @relation("SharedPaymentVerifier", fields: [verifiedById], references: [id], onDelete: Restrict)
+  journalEntry JournalEntry? @relation(fields: [schoolId, journalEntryId], references: [schoolId, id], onDelete: Restrict)
+  splits SharedPaymentSplit[]
+  @@unique([schoolId, id])
+  @@unique([schoolId, channel, transactionCode])
+  @@unique([schoolId, journalEntryId])
+  @@index([schoolId, status, createdAt])
+}
+
+model SharedPaymentSplit {
+  id String @id @default(cuid())
+  schoolId String
+  sharedPaymentId String
+  studentRecordId String
+  paymentTransactionId String? @unique
+  admissionNumber String
+  className String
+  allocation String
+  amount Decimal @db.Decimal(14,2)
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  sharedPayment SharedPayment @relation(fields: [schoolId, sharedPaymentId], references: [schoolId, id], onDelete: Restrict)
+  studentRecord ModuleRecord @relation("SharedPaymentStudent", fields: [schoolId, studentRecordId], references: [schoolId, id], onDelete: Restrict)
+  paymentTransaction PaymentTransaction? @relation(fields: [schoolId, paymentTransactionId], references: [schoolId, id], onDelete: Restrict)
+  @@unique([schoolId, id])
+  @@unique([schoolId, sharedPaymentId, studentRecordId, allocation])
+  @@unique([schoolId, paymentTransactionId])
+  @@index([schoolId, studentRecordId, createdAt])
+}
+
 model InKindPledge {
   id String @id @default(cuid())
   schoolId String
   studentRecordId String
   createdById String
+  requirementId String?
   admissionNumber String
   className String
   item InKindItem
@@ -722,8 +1006,32 @@ model InKindPledge {
   school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
   studentRecord ModuleRecord @relation(fields: [studentRecordId], references: [id], onDelete: Restrict)
   createdBy User @relation("PledgeCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  requirement InKindRequirement? @relation(fields: [requirementId], references: [id], onDelete: Restrict)
+  @@unique([requirementId, studentRecordId])
   @@index([schoolId, className, item])
   @@index([admissionNumber, item])
+}
+
+model InKindRequirement {
+  id String @id @default(cuid())
+  schoolId String
+  createdById String
+  item InKindItem
+  className String @default("*")
+  quantity Decimal @db.Decimal(14,3)
+  unit String
+  period String
+  unitValue Decimal? @db.Decimal(14,2)
+  dueAt DateTime?
+  status String @default("DRAFT")
+  appliedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  createdBy User @relation("InKindRequirementCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  pledges InKindPledge[]
+  @@unique([schoolId, className, item, unit, period])
+  @@index([schoolId, status, period])
 }
 
 model InKindMovement {
@@ -743,6 +1051,7 @@ model InKindMovement {
   school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
   payment PaymentTransaction @relation(fields: [paymentId], references: [id], onDelete: Restrict)
   studentRecord ModuleRecord @relation(fields: [studentRecordId], references: [id], onDelete: Restrict)
+  stockMovement StockMovement? @relation("InKindStockMovement")
   recordedBy User @relation("MovementRecorder", fields: [recordedById], references: [id], onDelete: Restrict)
   @@index([schoolId, className, item, receivedAt])
   @@index([admissionNumber, item])
@@ -798,8 +1107,86 @@ model TransportAssignment {
   vehicle Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
   route TransportRoute? @relation(fields: [routeId], references: [id], onDelete: SetNull)
   assignedBy User @relation("TransportAssignmentCreator", fields: [assignedById], references: [id], onDelete: Restrict)
+  history TransportAssignmentHistory[]
+  bills TransportBilling[]
+  @@unique([schoolId, id])
   @@index([schoolId, status, vehicleId])
   @@index([studentRecordId, status])
+}
+
+model TransportAssignmentHistory {
+  id String @id @default(cuid())
+  schoolId String
+  assignmentId String
+  userId String
+  action String
+  before Json?
+  after Json?
+  reason String?
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  assignment TransportAssignment @relation(fields: [schoolId, assignmentId], references: [schoolId, id], onDelete: Restrict)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@index([schoolId, assignmentId, createdAt])
+}
+
+model TransportBilling {
+  id String @id @default(cuid())
+  schoolId String
+  assignmentId String
+  studentRecordId String
+  periodKey String
+  billingCycle String
+  periodStart DateTime
+  periodEnd DateTime
+  amount Decimal @db.Decimal(14,2)
+  dueAt DateTime?
+  feeRecordId String @unique
+  journalEntryId String
+  createdById String
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  assignment TransportAssignment @relation(fields: [schoolId, assignmentId], references: [schoolId, id], onDelete: Restrict)
+  student ModuleRecord @relation("TransportBillStudent", fields: [schoolId, studentRecordId], references: [schoolId, id], onDelete: Restrict)
+  feeRecord ModuleRecord @relation("TransportBillRecord", fields: [schoolId, feeRecordId], references: [schoolId, id], onDelete: Restrict)
+  journalEntry JournalEntry @relation(fields: [schoolId, journalEntryId], references: [schoolId, id], onDelete: Restrict)
+  createdBy User @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  @@unique([schoolId, assignmentId, periodKey])
+  @@unique([schoolId, journalEntryId])
+  @@index([schoolId, periodKey, billingCycle])
+  @@index([studentRecordId, periodStart])
+}
+
+model TransportRouteHistory {
+  id String @id @default(cuid())
+  schoolId String
+  routeId String
+  userId String
+  action String
+  before Json?
+  after Json?
+  reason String?
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  route TransportRoute @relation(fields: [schoolId, routeId], references: [schoolId, id], onDelete: Restrict)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@index([schoolId, routeId, createdAt])
+}
+
+model TransportVehicleHistory {
+  id String @id @default(cuid())
+  schoolId String
+  vehicleId String
+  userId String
+  action String
+  before Json?
+  after Json?
+  reason String?
+  createdAt DateTime @default(now())
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  vehicle Vehicle @relation(fields: [schoolId, vehicleId], references: [schoolId, id], onDelete: Restrict)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@index([schoolId, vehicleId, createdAt])
 }
 
 model SalaryRun {

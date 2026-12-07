@@ -18,7 +18,7 @@ function fingerprint(data){return createHash('sha256').update(JSON.stringify(dat
 
 export async function notifyPaymentConcern({db=prisma,schoolId,paymentId,channel,transactionCode,reason,createdById,title='Payment needs administration follow-up'}) {
   const concern=await db.paymentConcern.create({data:{schoolId,paymentId:paymentId||null,channel:channel||null,transactionCode:transactionCode||null,reason,createdById}});
-  await db.notification.createMany({data:ADMIN_FOLLOWUP_ROLES.map(targetRole=>({targetRole,severity:'HIGH',title,message:reason,entity:'PaymentConcern',entityId:concern.id}))});
+  await db.notification.createMany({data:ADMIN_FOLLOWUP_ROLES.map(targetRole=>({schoolId,targetRole,severity:'HIGH',title,message:reason,entity:'PaymentConcern',entityId:concern.id}))});
   return concern;
 }
 
@@ -50,10 +50,10 @@ export async function createStagedPayment({school,userId,input,recordTitle='STUD
 
   const allocation=['TUITION','TRANSPORT','OTHER_FEES'].includes(String(input.allocation||input.data?.['Fee type']||'').toUpperCase())?String(input.allocation||input.data?.['Fee type']||'').toUpperCase():'TUITION';
   const rawItem=String(input.item||input.data?.['In-kind item']||'').trim().toUpperCase().replace(/[ -]+/g,'_');
-  const item=IN_KIND_ITEMS.includes(rawItem)?rawItem:null;
-  const quantity=Number(input.quantity??input.data?.Quantity);
-  const unit=String(input.unit||input.data?.Unit||'').trim().toUpperCase();
-  const unitValueInput=input.unitValue??input.data?.['Unit value (KES)'];
+  const item=channel==='IN_KIND'&&IN_KIND_ITEMS.includes(rawItem)?rawItem:null;
+  const quantity=channel==='IN_KIND'?Number(input.quantity??input.data?.Quantity):Number.NaN;
+  const unit=channel==='IN_KIND'?String(input.unit||input.data?.Unit||'').trim().toUpperCase():'';
+  const unitValueInput=channel==='IN_KIND'?(input.unitValue??input.data?.['Unit value (KES)']):null;
   const unitValue=unitValueInput===''||unitValueInput==null?null:Number(unitValueInput);
   const cashInput=input.cashAmount??input.data?.['Cash amount'];
   const cashAmount=money(cashInput==null||cashInput===''?(channel==='CASH'?input.amount??input.data?.['Amount (KES)']??input.data?.Amount:0):cashInput);
@@ -102,6 +102,11 @@ export async function createStagedPayment({school,userId,input,recordTitle='STUD
       const concern=await prisma.$transaction(async tx=>{const created=await notifyPaymentConcern({db:tx,schoolId:school.id,paymentId:duplicate.id,channel,transactionCode,reason:`Transaction code ${transactionCode} already exists for ${channel}. Keep this submission unposted and verify the original receipt.`,createdById:userId,title:'Duplicate payment transaction code'});await tx.auditLog.create({data:{userId,action:'FLAG_PAYMENT_REFERENCE_COLLISION',entity:'PaymentTransaction',entityId:duplicate.id,details:{channel,transactionCode,concernId:created.id}}});return created;});
       return {conflict:true,payment:duplicate,concern};
     }
+    const sharedDuplicate=await prisma.sharedPayment.findFirst({where:{schoolId:school.id,channel,transactionCode}});
+    if(sharedDuplicate){
+      const concern=await prisma.$transaction(async tx=>{const created=await notifyPaymentConcern({db:tx,schoolId:school.id,channel,transactionCode,reason:`Transaction code ${transactionCode} is already attached to shared receipt ${transactionCode}. Keep this submission unposted and verify the shared allocation.`,createdById:userId,title:'Payment reference belongs to a shared receipt'});await tx.auditLog.create({data:{schoolId:school.id,userId,action:'FLAG_PAYMENT_REFERENCE_SHARED_RECEIPT_COLLISION',entity:'SharedPayment',entityId:sharedDuplicate.id,details:{channel,transactionCode,concernId:created.id}}});return created;});
+      return {conflict:true,payment:sharedDuplicate,concern};
+    }
   }
 
   try {
@@ -143,6 +148,11 @@ export async function createStagedPayment({school,userId,input,recordTitle='STUD
       if(racedByReference){
         const concern=await prisma.$transaction(async tx=>{const created=await notifyPaymentConcern({db:tx,schoolId:school.id,paymentId:racedByReference.id,channel,transactionCode,reason:`A concurrent submission reused payment reference ${transactionCode}. It was stopped before posting; verify the original entry.`,createdById:userId,title:'Concurrent payment collision'});await tx.auditLog.create({data:{userId,action:'FLAG_PAYMENT_CONCURRENT_COLLISION',entity:'PaymentTransaction',entityId:racedByReference.id,details:{channel,transactionCode,concernId:created.id}}});return created;});
         return {conflict:true,payment:racedByReference,concern};
+      }
+      const racedBySharedReference=transactionCode?await prisma.sharedPayment.findFirst({where:{schoolId:school.id,channel,transactionCode}}):null;
+      if(racedBySharedReference){
+        const concern=await prisma.$transaction(async tx=>{const created=await notifyPaymentConcern({db:tx,schoolId:school.id,channel,transactionCode,reason:`Payment reference ${transactionCode} was concurrently attached to a shared receipt. This individual payment was stopped before posting.`,createdById:userId,title:'Concurrent shared payment reference collision'});await tx.auditLog.create({data:{schoolId:school.id,userId,action:'FLAG_PAYMENT_CONCURRENT_SHARED_COLLISION',entity:'SharedPayment',entityId:racedBySharedReference.id,details:{channel,transactionCode,concernId:created.id}}});return created;});
+        return {conflict:true,payment:racedBySharedReference,concern};
       }
     }
     throw error;

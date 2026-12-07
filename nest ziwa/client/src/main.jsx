@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
+import { PwaInstallProvider } from './PwaInstall.jsx';
 import './styles.css';
 import './themes.css';
 import './advanced.css';
@@ -30,7 +31,7 @@ class RootErrorBoundary extends React.Component {
 
 const rootElement = document.getElementById('root');
 if (rootElement) {
-  createRoot(rootElement).render(<RootErrorBoundary><React.StrictMode><App /></React.StrictMode></RootErrorBoundary>);
+      createRoot(rootElement).render(<RootErrorBoundary><PwaInstallProvider><React.StrictMode><App /></React.StrictMode></PwaInstallProvider></RootErrorBoundary>);
 } else {
   document.body.textContent = 'Nest Ziwa could not start because its root element is missing.';
 }

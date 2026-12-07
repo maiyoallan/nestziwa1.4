@@ -56,7 +56,7 @@ router.post('/', async (req, res) => {
       duplicates++;
       conflicts++;
       await prisma.notification.create({ data: {
-        targetRole: 'BURSAR', severity: 'HIGH', title: 'Duplicate bank webhook transaction',
+        schoolId: school.id, targetRole: 'BURSAR', severity: 'HIGH', title: 'Duplicate bank webhook transaction',
         message: `${row.reference} was delivered more than once.`, entity: 'BankTransaction', entityId: existing.id
       } });
       continue;
@@ -84,7 +84,7 @@ router.post('/', async (req, res) => {
     if (status !== 'MATCH_REVIEW') {
       conflicts++;
       await prisma.notification.create({ data: {
-        targetRole: 'BURSAR', severity: status === 'OVERPAYMENT' ? 'HIGH' : 'WARNING',
+        schoolId: school.id, targetRole: 'BURSAR', severity: status === 'OVERPAYMENT' ? 'HIGH' : 'WARNING',
         title: status === 'OVERPAYMENT' ? 'Possible fee overpayment' : 'Unmatched bank webhook payment',
         message: `${row.reference}: ${conflictReason}`, entity: 'BankTransaction', entityId: saved.id
       } });

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../db.js';
 import { getImportStudentName, matchImportRow } from '../utils/studentNameMatching.js';
 import { resolveUserSchoolId, moduleSchoolWhere } from '../utils/schoolScope.js';
+import { integrateNewStudent } from '../services/studentIntegration.js';
 
 const router = Router();
 const reviewRoles = ['SYSTEM_OWNER','SYSTEM_ADMIN', 'HEADTEACHER','DEPUTY_HEADTEACHER', 'BURSAR'];
@@ -302,6 +303,7 @@ router.post('/:id/rows/:rowId/merge', isBursar, async (req, res) => {
             where: { id: student.id },
             data: { data: { ...student.data, ...studentChanges }, title: String(studentChanges['Full name'] || student.title) }
           });
+          await integrateNewStudent(tx, { schoolId: row.batch.schoolId, student: { ...student, data: { ...student.data, ...studentChanges } }, userId: req.user.id });
         }
       }
     } else {

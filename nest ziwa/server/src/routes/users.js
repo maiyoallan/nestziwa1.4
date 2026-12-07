@@ -4,14 +4,13 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { prisma } from '../db.js';
 import { ACCOUNT_TOKEN_PURPOSE, createAccountToken, sendAccountLink } from '../services/accountLinks.js';
-import { activationTargetLimit, adminAccountLinkIpLimit, passwordResetTargetLimit } from '../middleware/accountRateLimits.js';
+import { activationTargetLimit, adminAccountLinkIpLimit, passwordResetTargetLimit, mfaResetTargetLimit } from '../middleware/accountRateLimits.js';
+import { roleCan } from '../config/permissions.js';
 
 const router = Router();
 const staffRoles = ['SYSTEM_ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER','EXAM_OFFICER','DIRECTOR','BURSAR','HR_OFFICER','TEACHER','ADMISSIONS','STOREKEEPER','TRANSPORT_MANAGER','DRIVER'];
-const managers = ['SYSTEM_OWNER','SYSTEM_ADMIN'];
-
 function requireManager(req, res, next) {
-  if (!managers.includes(req.user.role)) return res.status(403).json({ message: 'Only system owner or administrator accounts can manage staff logins.' });
+  if (!roleCan(req.user.role, 'users:manage')) return res.status(403).json({ message: 'Only system owner or administrator accounts can manage staff logins.' });
   next();
 }
 
@@ -89,7 +88,7 @@ async function issueLink(req, user, purpose) {
 }
 
 router.get('/teachers', async (req, res) => {
-  if (!['SYSTEM_ADMIN','HEADTEACHER','EXAM_OFFICER','TEACHER'].includes(req.user.role)) return res.status(403).json({ message: 'Access denied.' });
+  if (!roleCan(req.user.role, 'users:teacher-list')) return res.status(403).json({ message: 'Access denied.' });
   const scope = await schoolScope(req);
   if (!scope) return res.status(403).json({ message: 'Your account is not assigned to an active school.' });
   const teachers = await prisma.user.findMany({ where: { ...scope, role: 'TEACHER', isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 300 });
@@ -97,15 +96,15 @@ router.get('/teachers', async (req, res) => {
 });
 
 router.get('/', async (req, res) => {
-  if (!managers.includes(req.user.role)) return res.status(403).json({ message: 'Only system owner or administrator accounts can manage staff logins.' });
+  if (!roleCan(req.user.role, 'users:manage')) return res.status(403).json({ message: 'Only system owner or administrator accounts can manage staff logins.' });
   const scope = await schoolScope(req);
   if (!scope) return res.status(403).json({ message: 'Your account is not assigned to an active school.' });
-  const users = await prisma.user.findMany({ where: scope, orderBy: { createdAt: 'desc' }, select: { id: true, name: true, email: true, role: true, schoolId: true, isActive: true, mustChangePassword: true, createdAt: true } });
+  const users = await prisma.user.findMany({ where: scope, orderBy: { createdAt: 'desc' }, select: { id: true, name: true, email: true, role: true, schoolId: true, isActive: true, mustChangePassword: true, mfaEnabled: true, createdAt: true } });
   res.json({ users });
 });
 
 router.post('/', async (req, res) => {
-  if (!managers.includes(req.user.role)) return res.status(403).json({ message: 'Only system owner or administrator accounts can create staff logins.' });
+  if (!roleCan(req.user.role, 'users:manage')) return res.status(403).json({ message: 'Only system owner or administrator accounts can create staff logins.' });
   const parsed = z.object({ name: z.string().trim().min(2).max(120), email: z.string().email().transform(value => value.trim().toLowerCase()), role: z.enum(staffRoles) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Enter a name, valid email, and staff role.' });
   if (req.user.role === 'SYSTEM_ADMIN' && parsed.data.role === 'SYSTEM_ADMIN') return res.status(403).json({ message: 'Only the system owner can create another system administrator.' });
@@ -163,7 +162,7 @@ router.post('/:id/activation-link', requireManager, adminAccountLinkIpLimit, act
 });
 
 router.patch('/:id/status', async (req, res) => {
-  if (!managers.includes(req.user.role)) return res.status(403).json({ message: 'Only system owner or administrator accounts can change account status.' });
+  if (!roleCan(req.user.role, 'users:manage')) return res.status(403).json({ message: 'Only system owner or administrator accounts can change account status.' });
   const parsed = z.object({ isActive: z.boolean() }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Choose a valid account status.' });
   const target = await findManagedUser(req, req.params.id);
@@ -189,6 +188,20 @@ router.post('/:id/password-reset', requireManager, adminAccountLinkIpLimit, pass
   if (!target.isActive) return res.status(400).json({ message: 'Reactivate this account before requesting a password reset.' });
   const result = await issueLink(req, target, ACCOUNT_TOKEN_PURPOSE.PASSWORD_RESET);
   res.json({ user: { id: target.id, name: target.name, email: target.email, role: target.role }, resetEmail: result.accepted ? 'accepted' : 'failed' });
+});
+
+router.post('/:id/mfa-reset', requireManager, adminAccountLinkIpLimit, mfaResetTargetLimit, async (req, res) => {
+  const target = await findManagedUser(req, req.params.id);
+  if (!target) return res.status(404).json({ message: 'Account not found.' });
+  if (target.id === req.user.id) return res.status(400).json({ message: 'You cannot reset MFA on your own account. Use a saved recovery code or another system administrator.' });
+  if (!target.mfaEnabled) return res.status(409).json({ message: 'MFA is not enabled for this account.' });
+  const result = await prisma.$transaction(async tx => {
+    const updated = await tx.user.update({ where: { id: target.id }, data: { mfaEnabled: false, mfaSecret: null, mfaRecoveryCodes: [] } });
+    await tx.authSession.updateMany({ where: { userId: target.id, revokedAt: null }, data: { revokedAt: new Date() } });
+    await tx.auditLog.create({ data: { schoolId: target.schoolId, userId: req.user.id, action: 'ADMIN_MFA_RESET', entity: 'User', entityId: target.id, details: { targetEmail: target.email }, ipAddress: req.ip } });
+    return updated;
+  });
+  res.json({ user: { id: result.id, email: result.email, mfaEnabled: result.mfaEnabled }, message: 'MFA enrollment was reset. The staff member must sign in and enroll a new authenticator.' });
 });
 
 export default router;
